@@ -3056,7 +3056,11 @@ def run_webhook(state):
     Note: free hosts sleep when idle, so auto-sell checks only run
     while awake; state file is ephemeral on free tiers."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    secret = os.environ.get("WEBHOOK_SECRET", "").strip()
+    _raw_secret = os.environ.get("WEBHOOK_SECRET", "").strip()
+    # Telegram secret_token allows only A-Za-z0-9_- (1-256 chars);
+    # Render-generated values can violate that -> derive a safe token.
+    import hashlib as _hl
+    secret = _hl.sha256(_raw_secret.encode()).hexdigest() if _raw_secret else ""
     public = (os.environ.get("PUBLIC_URL") or
               os.environ.get("RENDER_EXTERNAL_URL", "")).strip().rstrip("/")
     if public:
@@ -3068,7 +3072,12 @@ def run_webhook(state):
             http_json(f"{API}/setWebhook", payload, attempts=2)
             print("webhook registered:", public + "/telegram", flush=True)
         except Exception as e:
-            print("setWebhook failed:", e, flush=True)
+            body = ""
+            try:
+                body = e.read().decode()[:300]
+            except Exception:
+                pass
+            print("setWebhook failed:", e, body, flush=True)
     threading.Thread(target=auto_sell_loop, args=(state,), daemon=True).start()
 
     class Handler(BaseHTTPRequestHandler):
