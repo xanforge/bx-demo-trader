@@ -770,12 +770,45 @@ def answer_cb(cb_id, text=None):
 
 # ---------- Demo engine ----------
 
+# Persistent state: Render's free filesystem is ephemeral, so when
+# UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN are set (dashboard
+# secrets only, never in code/chat) the whole state JSON lives in
+# Upstash Redis and survives restarts/redeploys. Without them, the
+# local file is used exactly as before.
+STATE_KEY = os.environ.get("BX_STATE_KEY") or "bx-trader:state:v1"
+
+
+def _upstash(command):
+    url = os.environ.get("UPSTASH_REDIS_REST_URL", "").strip().rstrip("/")
+    token = os.environ.get("UPSTASH_REDIS_REST_TOKEN", "").strip()
+    if not url or not token:
+        return None
+    req = urllib.request.Request(
+        url, data=json.dumps(command).encode(),
+        headers={"Authorization": f"Bearer {token}",
+                 "Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.load(r).get("result")
+
+
 def load_state():
     try:
+        raw = _upstash(["GET", STATE_KEY])
+        if raw:
+            state = json.loads(raw)
+            if isinstance(state, dict) and state:
+                return state
+    except Exception as e:  # never log the token/url
+        print(f"state: remote load failed ({type(e).__name__}), "
+              "falling back to local file", file=sys.stderr)
+    try:
         with open(STATE_FILE) as f:
-            return json.load(f)
+            state = json.load(f)
     except Exception:
         return {}
+    if state:  # seed the remote store from the local file once
+        save_state(state)
+    return state
 
 
 def save_state(state):
@@ -783,6 +816,11 @@ def save_state(state):
     with open(tmp, "w") as f:
         json.dump(state, f, indent=1)
     os.replace(tmp, STATE_FILE)
+    try:
+        _upstash(["SET", STATE_KEY, json.dumps(state)])
+    except Exception as e:
+        print(f"state: remote save failed ({type(e).__name__}); "
+              "local file kept", file=sys.stderr)
 
 
 DEFAULT_SETTINGS = {"tp1_mult": 2.0, "tp1_pct": 50.0, "tp2_mult": 5.0,

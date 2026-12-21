@@ -22,3 +22,9 @@ services:
         sync: false
       - key: WEBHOOK_SECRET
         generateValue: true
+      # Persistent state (free Upstash Redis, no card): without these,
+      # trades reset whenever Render restarts/redeploys the free service.
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
