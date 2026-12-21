@@ -6,3 +6,4 @@ __pycache__/
 *.pyc
 admin_owner.json
 admin.json
+PRIVATE_ADMIN.md

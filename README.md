@@ -82,18 +82,3 @@ news/airdrop stubs, rebalance, voice-text commands, profile + PnL cards.
 Approx/stub items are labelled in-bot; no auto-buy sniper, no payments,
 no speech transcription, no live whale/social/news feeds.
 Selftest: 95/95.
-
-## Admin dashboard (restricted)
-`/admin` — hidden from the public command menu, shown in `/start` only to
-admins. Checked against the Telegram user id (`from.id`), never chat
-id; everyone else gets "Admin only." Admin id comes from `$BX_ADMIN_ID`
-or a private admin config file (chmod 600, gitignored — never commit it);
-no admin configured = admin disabled.
-- `/admin` overview: users, active 24h, total equity/cash, realized PnL,
-  fees, trade counts, open positions, top traders (+ inline buttons)
-- `/admin users` list w/ balances/PnL/trades/last active · `/admin user <id>`
-  full detail · `/admin trades` latest across users · `/admin activity`
-- `/admin leaderboard` · `/admin export` users CSV · `/admin export trades`
-- `/admin broadcast <msg>` preview only — sending disabled (anti-spam stub)
-Activity (username, first/last seen, message count) tracked per user from
-this update. Selftest: 107/107.
