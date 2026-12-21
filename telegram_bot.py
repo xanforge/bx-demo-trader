@@ -67,32 +67,32 @@ TOKEN = load_token()
 API = f"https://api.telegram.org/bot{TOKEN}"
 DEX = "https://api.dexscreener.com"
 STATE_FILE = os.path.join(HERE, "demo_state.json")
-OWNER_FILE = os.path.join(HERE, "admin_owner.json")  # private, gitignored
+ADMIN_FILE = os.path.join(HERE, "admin.json")  # private, gitignored
 
 
-def load_owner_id():
-    """Owner Telegram user id: $BX_OWNER_ID, else private admin_owner.json.
+def load_admin_id():
+    """Admin Telegram user id: $BX_ADMIN_ID, else private admin config.
     None = admin disabled (fail closed). Never hardcode/commit the id."""
-    env = os.environ.get("BX_OWNER_ID", "").strip()
+    env = os.environ.get("BX_ADMIN_ID", "").strip()
     if env.isdigit():
         return int(env)
     try:
-        with open(OWNER_FILE) as f:
-            oid = json.load(f).get("owner_id")
+        with open(ADMIN_FILE) as f:
+            oid = json.load(f).get("admin_id")
         return int(oid) if oid else None
     except Exception:
         return None
 
 
-OWNER_ID = load_owner_id()
+ADMIN_ID = load_admin_id()
 
 
-def is_owner(user_id):
+def is_admin(user_id):
     """Admin check on the Telegram *user* id (from.id), never chat id,
-    so a group chat id can never spoof the owner."""
+    so a group chat id can never spoof an admin."""
     try:
-        return OWNER_ID is not None and user_id is not None \
-            and int(user_id) == OWNER_ID
+        return ADMIN_ID is not None and user_id is not None \
+            and int(user_id) == ADMIN_ID
     except (TypeError, ValueError):
         return False
 SLIPPAGE = 0.15           # max simulated price impact
@@ -950,7 +950,7 @@ def next_order_id(u):
 
 
 
-# ---------- Admin dashboard (owner only) ----------
+# ---------- Admin dashboard (restricted) ----------
 
 def _fmt_ts(ts):
     return time.strftime("%d %b %H:%M", time.localtime(ts)) if ts else "—"
@@ -998,7 +998,7 @@ def admin_dashboard(state):
     now = time.time()
     active24 = sum(1 for r in rows
                    if r["u"].get("last_seen") and now - r["u"]["last_seen"] < 86400)
-    lines = ["🛠️ BX Admin — owner dashboard",
+    lines = ["🛠️ BX Admin — dashboard",
              f"👥 Users {len(rows)} · active 24h {active24}",
              f"💰 Total equity ${tot_eq:,.2f} · cash ${tot_cash:,.2f}",
              f"📈 Realized PnL ${tot_real:+,.2f} · fees ${tot_fees:,.4f}",
@@ -1115,7 +1115,7 @@ def admin_export_csv(state, kind="users"):
 
 def handle_admin(state, user_id, args, raw_text=""):
     """Owner-only. Returns (text, keyboard)."""
-    if not is_owner(user_id):
+    if not is_admin(user_id):
         return "⛔ Admin only.", MAIN_KB
     sub = args[0].lower() if args else "overview"
     if sub in ("overview", "stats", "dashboard", "home"):
@@ -1237,7 +1237,7 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
             if ref != str(chat_id) and ref in state and not u.get("referred_by"):
                 u["referred_by"] = ref
                 user(state, ref)["referrals"] = user(state, ref).get("referrals", 0) + 1
-        extra = "\n🛠️ /admin — owner dashboard" if is_owner(user_id) else ""
+        extra = "\n🛠️ /admin — dashboard" if is_admin(user_id) else ""
         return HELP + "\n/features — all 40 features" + extra, MAIN_KB
     if cmd == "/chains":
         return chains_text(), MAIN_KB
@@ -2596,7 +2596,7 @@ def selftest():
     check("legacy bare-CA position migrated to solana: key",
           sol_key in legacy["1"]["positions"])
     # --- sophistication: profile/watch/limit/dca/preset/leaderboard/export
-    t, k = handle(state, chat, "/profile", name="Blxkhearted")
+    t, k = handle(state, chat, "/profile", name="Trader")
     check("/profile rank/winrate/streak + card queued",
           "Win rate" in t and "streak" in t
           and u.get("pending_card", {}).get("kind") == "profile")
@@ -2621,7 +2621,7 @@ def selftest():
           and u["settings"]["sl_mult"] == 0.7)
     handle(state, 1000, "/start", name="Rival")
     t, k = handle(state, chat, "/leaderboard")
-    check("/leaderboard ranks both", "Blxkhearted" in t and "Rival" in t)
+    check("/leaderboard ranks both", "Trader" in t and "Rival" in t)
     t, k = handle(state, chat, "/export")
     check("/export CSV marker + rows",
           t.startswith("\x00EXPORT\x00") and "BUY,TEST" in t)
@@ -2632,10 +2632,10 @@ def selftest():
           == ["loss", "win", "2x", "moon"])
     for pct, tpl in ((-50, "loss"), (30, "win"), (150, "2x"), (450, "moon")):
         png = pnl_card_png("TEST", "base", pct / 10, pct, 0.001,
-                           0.001 * (1 + pct / 100), 3661, "TP1", "Blxkhearted")
+                           0.001 * (1 + pct / 100), 3661, "TP1", "Trader")
         check(f"pnl card {tpl} PNG", png[:8] == b"\x89PNG\r\n\x1a\n"
               and len(png) > 8000)
-    png = profile_card_png("Blxkhearted", "🎯 Sniper", 150, 50, "66%", "2W")
+    png = profile_card_png("Trader", "🎯 Sniper", 150, 50, "66%", "2W")
     check("profile card PNG", png[:8] == b"\x89PNG\r\n\x1a\n"
           and len(png) > 8000)
     check("sell queues pnl card metadata",
@@ -2685,13 +2685,13 @@ def selftest():
     check("rug/lore/narrative helpers",
           rug_score(fake_pair(SOL))[0] >= 0 and lore_score(fake_pair(SOL)) > 0
           and narrative_tags("PEPE", "Pepe frog"))
-    # --- admin dashboard: owner-only ---
-    global OWNER_ID
-    OWNER_ID = chat
+    # --- admin dashboard: restricted ---
+    global ADMIN_ID
+    ADMIN_ID = chat
     t, k = handle(state, chat, "/admin", user_id=chat)
-    check("/admin owner dashboard", "owner dashboard" in t and "Users" in t)
+    check("/admin dashboard", "dashboard" in t and "Users" in t)
     t, k = handle(state, chat, "/admin users", user_id=chat)
-    check("/admin users list", "Blxkhearted" in t and "Rival" in t)
+    check("/admin users list", "Trader" in t and "Rival" in t)
     t, k = handle(state, chat, "/admin trades", user_id=chat)
     check("/admin trades", "Latest trades" in t)
     t, k = handle(state, chat, "/admin activity", user_id=chat)
@@ -2706,14 +2706,14 @@ def selftest():
     t, k = handle(state, chat, "/admin broadcast hello all", user_id=chat)
     check("/admin broadcast preview stub", "PREVIEW (not sent)" in t)
     t, k = handle(state, 1000, "/admin", user_id=1000)
-    check("/admin denied for non-owner", "Admin only" in t)
+    check("/admin denied for non-admin", "Admin only" in t)
     t, k = handle(state, chat, "/admin")
     check("/admin denied without user id", "Admin only" in t)
     t, k = handle_callback(state, 1000, "adm:users", user_id=1000)
-    check("adm callback denied for non-owner", "Admin only" in t)
+    check("adm callback denied for non-admin", "Admin only" in t)
     t, k = handle_callback(state, chat, "adm:users", user_id=chat)
-    check("adm callback owner ok", "Users" in t)
-    OWNER_ID = None
+    check("adm callback admin ok", "Users" in t)
+    ADMIN_ID = None
     t, k = handle(state, 2000, f"/start ref_{chat}", name="Referee")
     check("referral counted", u.get("referrals", 0) >= 1)
     t, k = handle(state, chat, "/reset")

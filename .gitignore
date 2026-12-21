@@ -5,3 +5,4 @@ bot.log
 __pycache__/
 *.pyc
 admin_owner.json
+admin.json

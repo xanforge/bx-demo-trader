@@ -9,7 +9,7 @@ Trojan-style demo trading for everyone. Live Solana memecoin prices
 1. Set demo balance ($5 / $50 / $100 / $1,000 / custom).
 2. Paste a contract address (CA), search a name, or tap a trending token.
 3. Read the rug panel: liquidity, age, top-10 holders, mint/freeze authority,
-   RugCheck score. Top-10 over 30% = red flag (his rule).
+   RugCheck score. Top-10 over 30% = red flag.
 4. Set amount per trade ($1–$25 presets or custom), check the fill preview
    (price impact + fee % of trade), hit **BUY**.
 5. Positions refresh every 12s. Auto-sell ladder: **50% at 2x, 25% at 5x,
@@ -40,7 +40,7 @@ Commands: `/start /chains /balance /addbalance /setbalance /setamount /buy <CA> 
 /positions /sell <CA> [pct] /journal /reset`. Auto-sell alerts (50% @ 2x,
 25% @ 5x, SL −50%) pushed to chat, checked every 15s, all chains.
 Selftest: `python3 telegram_bot.py --selftest` (115/115, 2026-12-21).
-Go-live: BotFather `/newbot` (his step) → token via Secure Vault only,
+Go-live: BotFather `/newbot` → token via Secure Vault only,
 never chat → assistant writes `.env` (600) → `bash systemd/install.sh`
 (systemd service, run.sh fallback). Dry run: `--selftest`.
 
@@ -50,7 +50,7 @@ never chat → assistant writes `.env` (600) → `bash systemd/install.sh`
 - Trade maths unit-tested: $10 buy @ $0.001, fee 0.15% of trade,
   TP1 sell 50% at 2x banks +$4.98, journal/equity correct.
 - Headless Chromium screenshots blocked in sandbox (WebGL domain policy);
-  visual check pending on his phone.
+  visual check pending on mobile.
 
 ## Sophistication update 2026-12-21
 - Bot profile: name/description/about set via Bot API; avatar image
@@ -83,12 +83,12 @@ Approx/stub items are labelled in-bot; no auto-buy sniper, no payments,
 no speech transcription, no live whale/social/news feeds.
 Selftest: 95/95.
 
-## Admin dashboard (owner only, 2026-12-21)
+## Admin dashboard (restricted)
 `/admin` — hidden from the public command menu, shown in `/start` only to
-the owner. Checked against the Telegram user id (`from.id`), never chat
-id; everyone else gets "Admin only." Owner id comes from `$BX_OWNER_ID`
-or private `admin_owner.json` (chmod 600, gitignored — never commit it);
-no owner configured = admin disabled.
+admins. Checked against the Telegram user id (`from.id`), never chat
+id; everyone else gets "Admin only." Admin id comes from `$BX_ADMIN_ID`
+or a private admin config file (chmod 600, gitignored — never commit it);
+no admin configured = admin disabled.
 - `/admin` overview: users, active 24h, total equity/cash, realized PnL,
   fees, trade counts, open positions, top traders (+ inline buttons)
 - `/admin users` list w/ balances/PnL/trades/last active · `/admin user <id>`

@@ -1,18 +1,17 @@
 # BX Demo Trader on Telegram — go-live pack
 
-Demo only: paper money, live DexScreener prices, **no wallet / keys / real funds**.
-Bot is built, dry-run tested, ready. Only missing piece: your BotFather token.
+Demo trading with live DexScreener prices, **no wallet / keys / real funds**.
+Only missing piece: a BotFather token.
 
-## Your 2 minutes (Blxkhearted Xvn, in Telegram app)
+## Setup (Telegram app)
 1. Open **@BotFather** → tap **Start**.
 2. Send `/newbot`
 3. Name when asked: `BX Demo Trader`
 4. Username when asked (must end in `bot`, must be unique — try in order):
-   `bxdemotrader_bot` → `blxkhearted_demo_bot` → `bx_demo_trader_bot`
+   `bxdemotrader_bot` → `bx_demo_trader_bot`
 5. BotFather replies with a token like `123456789:AAE...` — **do NOT paste it
    in WhatsApp/chat.** Anyone with that token controls the bot.
-6. Tell Vesper "bot created" → you get a **Secure Vault** link → paste token
-   there only. That same minute the bot goes live (below).
+6. Store the token in a secure vault / secret manager only — never in chat or code.
 7. Optional polish in BotFather: `/setdescription` →
    `Multi-chain memecoin trading. Paste a CA to trade.`
    (Commands menu sets itself automatically on first start.)
@@ -20,7 +19,7 @@ Bot is built, dry-run tested, ready. Only missing piece: your BotFather token.
 If a token ever leaks: @BotFather → `/revoke` → pick the bot → new token via
 Secure Vault again.
 
-## Assistant go-live (the minute token lands in Secure Vault)
+## Go-live
 1. Write `~/workspace/projects/bx-demo-trader/.env`:
    `TELEGRAM_BOT_TOKEN=<from vault>` then `chmod 600 .env`
    (never print/log/commit it; `.gitignore` already covers it).
@@ -33,13 +32,13 @@ Secure Vault again.
      VM change; service file stays ready in `systemd/`.
 3. Verify: log shows `BX Demo Trader live as @<username>` (getMe check),
    commands registered via setMyCommands.
-4. Send him the bot link `https://t.me/<username>` → he taps Start → `/start`.
+4. Open the bot link `https://t.me/<username>` and tap Start → `/start`.
 
-## What he gets in Telegram (Trojan-style)
+## What users get in Telegram
 - `/start` menu buttons: Balance · Positions · Set amount · Set balance ·
   Journal · Help
 - **Paste any Solana CA** → token card (price, 1h %, mcap, liquidity,
-  thin-liq / sell-pressure warnings, his position if held) + 🟢 Buy $1/$5/$10
+  thin-liq / sell-pressure warnings, your position if held) + 🟢 Buy $1/$5/$10
 - Buy confirmation + 🔴 Sell 25/50/100% buttons; `/positions` lists every
   position with its own sell buttons
 - `/setbalance 100` `/setamount 5` (or preset buttons $5–$1,000 / $1–$25)
