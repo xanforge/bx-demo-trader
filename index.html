@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BX Demo Trader — Memecoin Bot</title>
+<meta name="description" content="Multi-chain memecoin trading bot. No keys, no funds.">
+<style>
+:root{--bg:#0a0a0c;--card:#141418;--card2:#1b1b21;--line:#26262e;--txt:#f2f2f5;--mut:#9a9aa5;--grn:#22c55e;--red:#ef4444;--amb:#f59e0b;--acc:#a3e635;--blue:#38bdf8}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{background:var(--bg);color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding-bottom:40px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+header{position:sticky;top:0;z-index:10;background:rgba(10,10,12,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);padding:12px 16px;display:flex;align-items:center;gap:10px}
+.logo{width:36px;height:36px;border-radius:10px;background:#000;border:1px solid var(--acc);display:flex;align-items:center;justify-content:center;font-weight:900;color:var(--acc);font-size:15px}
+header h1{font-size:17px;letter-spacing:.2px}
+header .sub{font-size:11px;color:var(--mut)}
+.badge{margin-left:auto;background:var(--amb);color:#000;font-weight:800;font-size:11px;padding:4px 9px;border-radius:99px;letter-spacing:.5px}
+main{max-width:760px;margin:0 auto;padding:14px 14px 0;display:flex;flex-direction:column;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px}
+.card h2{font-size:13px;text-transform:uppercase;letter-spacing:1.2px;color:var(--mut);margin-bottom:12px;display:flex;justify-content:space-between;align-items:center}
+.equity{font-size:38px;font-weight:900;letter-spacing:-.5px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-top:12px}
+.stat{background:var(--card2);border-radius:12px;padding:10px}
+.stat .k{font-size:10px;color:var(--mut);text-transform:uppercase;letter-spacing:.8px}
+.stat .v{font-size:16px;font-weight:800;margin-top:3px}
+.pos{color:var(--grn)}.neg{color:var(--red)}.mut{color:var(--mut)}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+button{border:1px solid var(--line);background:var(--card2);color:var(--txt);border-radius:10px;padding:9px 13px;font-size:14px;font-weight:700;cursor:pointer}
+button:active{transform:scale(.97)}
+button.on{background:var(--acc);color:#000;border-color:var(--acc)}
+button.buy{background:var(--grn);color:#04150a;border:none;flex:1;padding:15px;font-size:17px;font-weight:900;border-radius:13px}
+button.sell{background:var(--red);color:#1a0505;border:none;flex:1;padding:15px;font-size:17px;font-weight:900;border-radius:13px}
+button.ghost{background:transparent}
+input,select{background:#0d0d10;border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:11px 12px;font-size:15px;width:100%}
+input:focus{outline:none;border-color:var(--acc)}
+label{font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.8px;display:block;margin:12px 0 6px}
+label:first-of-type{margin-top:0}
+.tok{display:flex;align-items:center;gap:11px;padding:11px 4px;border-bottom:1px solid var(--line);cursor:pointer}
+.tok:last-child{border-bottom:none}
+.tok img{width:38px;height:38px;border-radius:50%;background:var(--card2);object-fit:cover;flex:none}
+.tok .nm{font-weight:800;font-size:15px}
+.tok .sm{font-size:12px;color:var(--mut)}
+.tok .rt{margin-left:auto;text-align:right}
+.tok .pr{font-weight:800;font-size:14px}
+.chg{font-size:12px;font-weight:800}
+.kv{display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;font-size:13px;margin-top:12px}
+.kv .k{color:var(--mut)} .kv .v{text-align:right;font-weight:700}
+.warn{border-radius:12px;padding:11px 13px;font-size:13px;margin-top:10px;line-height:1.5}
+.warn.bad{background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.45)}
+.warn.mid{background:rgba(245,158,11,.10);border:1px solid rgba(245,158,11,.4)}
+.warn.good{background:rgba(34,197,94,.10);border:1px solid rgba(34,197,94,.4)}
+.position{border:1px solid var(--line);border-radius:13px;padding:13px;margin-bottom:10px;background:var(--card2)}
+.position .top{display:flex;justify-content:space-between;align-items:baseline}
+.position .sym{font-weight:900;font-size:16px}
+.mult{font-size:20px;font-weight:900}
+.bar{height:6px;background:#0d0d10;border-radius:99px;margin:10px 0;position:relative;overflow:hidden}
+.bar i{position:absolute;left:0;top:0;bottom:0;background:var(--acc);border-radius:99px}
+.rules{font-size:12px;color:var(--mut);display:flex;gap:12px;flex-wrap:wrap}
+.rules b.done{color:var(--grn);text-decoration:line-through}
+.jrow{display:flex;gap:10px;padding:9px 2px;border-bottom:1px solid var(--line);font-size:13px;align-items:baseline}
+.jrow:last-child{border-bottom:none}
+.tag{font-size:10px;font-weight:900;padding:2px 7px;border-radius:6px;letter-spacing:.5px;flex:none}
+.tag.BUY{background:rgba(34,197,94,.18);color:var(--grn)} .tag.SELL{background:rgba(239,68,68,.18);color:var(--red)}
+.tag.TP{background:rgba(163,230,53,.2);color:var(--acc)} .tag.SL{background:rgba(239,68,68,.3);color:#fca5a5}
+.switch{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:700;cursor:pointer}
+.switch input{width:auto;accent-color:var(--acc);transform:scale(1.4)}
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(80px);background:#1f2937;color:#fff;padding:13px 18px;border-radius:13px;font-weight:700;font-size:14px;z-index:50;transition:transform .25s;max-width:92vw;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+#toast.show{transform:translateX(-50%) translateY(0)}
+.small{font-size:12px;color:var(--mut);line-height:1.55}
+a{color:var(--blue);text-decoration:none}
+canvas#spark{width:100%;height:64px;display:block;margin-top:10px}
+.live-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--grn);margin-right:5px;animation:pulse 1.6s infinite}
+@keyframes pulse{50%{opacity:.3}}
+@media(max-width:480px){.equity{font-size:32px}.grid3{grid-template-columns:1fr 1fr 1fr}.stat .v{font-size:14px}}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">BX</div>
+  <div><h1>BX Demo Trader</h1><div class="sub">Trojan-style memecoin bot · paper money</div></div>
+  <span class="badge">DEMO</span>
+</header>
+<main>
+
+  <!-- PORTFOLIO -->
+  <section class="card">
+    <h2><span><span class="live-dot"></span>Portfolio</span><span class="mut" id="solPrice" style="text-transform:none;letter-spacing:0"></span></h2>
+    <div class="equity mono" id="equity">$0.00</div>
+    <div class="small" id="equitySub"></div>
+    <div class="grid3">
+      <div class="stat"><div class="k">Cash</div><div class="v mono" id="cash">–</div></div>
+      <div class="stat"><div class="k">In positions</div><div class="v mono" id="inPos">–</div></div>
+      <div class="stat"><div class="k">Realized PnL</div><div class="v mono" id="realized">–</div></div>
+      <div class="stat"><div class="k">Unrealized</div><div class="v mono" id="unrealized">–</div></div>
+      <div class="stat"><div class="k">Win rate</div><div class="v mono" id="winrate">–</div></div>
+      <div class="stat"><div class="k">Fees paid</div><div class="v mono" id="feesPaid">–</div></div>
+    </div>
+    <label>Set demo balance</label>
+    <div class="row" id="balPresets">
+      <button data-bal="5">$5</button><button data-bal="50">$50</button><button data-bal="100">$100</button><button data-bal="1000">$1,000</button>
+      <input id="balCustom" type="number" min="1" placeholder="Custom $" style="flex:1;min-width:110px">
+      <button id="balSet">Set</button>
+    </div>
+    <div class="small" style="margin-top:8px">Setting balance resets cash only. Use Reset demo (bottom) to wipe positions + journal.</div>
+  </section>
+
+  <!-- TRADE -->
+  <section class="card">
+    <h2>Trade a memecoin</h2>
+    <div class="row">
+      <input id="caInput" placeholder="Paste contract address (CA) or search name…" style="flex:1;min-width:200px" autocomplete="off">
+      <button id="caGo" class="on">Load</button>
+    </div>
+    <div id="tokenBox" style="margin-top:6px"></div>
+    <div id="tradeBox" style="display:none">
+      <label>Amount per trade (USD)</label>
+      <div class="row" id="amtPresets">
+        <button data-amt="1">$1</button><button data-amt="5">$5</button><button data-amt="10">$10</button><button data-amt="25">$25</button>
+        <input id="amtCustom" type="number" min="0.1" step="any" placeholder="Custom" style="flex:1;min-width:90px">
+      </div>
+      <div class="kv" id="fillPreview"></div>
+      <div class="row" style="margin-top:14px">
+        <button class="buy" id="buyBtn">BUY</button>
+      </div>
+      <div class="small" style="margin-top:8px">Fill = live DexScreener price + simulated price impact from pool liquidity. Auto-sell ladder applies on entry (below).</div>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section class="card">
+    <h2>Bot settings</h2>
+    <label>Priority fee (per trade) — low keeps small capital alive</label>
+    <div class="row" id="feePresets">
+      <button data-fee="0.0001">Low · 0.0001 SOL</button>
+      <button data-fee="0.001">Med · 0.001</button>
+      <button data-fee="0.005">High · 0.005</button>
+    </div>
+    <div class="small" id="feeNote" style="margin-top:7px"></div>
+    <label>Slippage tolerance: <span id="slipVal" class="mono"></span></label>
+    <input id="slip" type="range" min="1" max="50" step="1" style="padding:0">
+    <label style="margin-top:16px">Auto-sell ladder</label>
+    <label class="switch" style="text-transform:none;letter-spacing:0;font-size:14px;color:var(--txt)"><input type="checkbox" id="autoSell"> Sell 50% at 2x · 25% at 5x · stop-loss −50%</label>
+    <div class="small" style="margin-top:7px">Auto-sell checks prices every 12s <b>while this page is open</b>. Close the tab and the ladder sleeps — same honesty rule as any bot.</div>
+  </section>
+
+  <!-- POSITIONS -->
+  <section class="card">
+    <h2>Open positions <span class="mut" id="posCount" style="text-transform:none;letter-spacing:0"></span></h2>
+    <div id="positions"><div class="small">No positions yet. Load a token above or pick from trending, set your amount, hit BUY.</div></div>
+  </section>
+
+  <!-- TRENDING -->
+  <section class="card">
+    <h2>Trending on Solana <button class="ghost" id="trendRefresh" style="padding:4px 10px;font-size:12px">↻ Refresh</button></h2>
+    <div id="trending"><div class="small">Loading live pairs…</div></div>
+    <div class="small" style="margin-top:8px">Boosted tokens via DexScreener — trending ≠ safe. Check the rug panel before every buy.</div>
+  </section>
+
+  <!-- JOURNAL -->
+  <section class="card">
+    <h2>Journal</h2>
+    <div id="journal"><div class="small">Every demo buy, sell, take-profit and stop-loss lands here.</div></div>
+  </section>
+
+  <section class="card">
+    <h2>Danger zone</h2>
+    <button id="resetBtn" style="border-color:var(--red);color:var(--red)">Reset demo (wipe everything)</button>
+    <div class="small" style="margin-top:10px">Demo only: no wallet, no keys, no real funds, nothing to steal. Prices: DexScreener public API. Rug data: RugCheck. Superstars don't sparkle, superstars beam. ✦</div>
+  </section>
+</main>
+<div id="toast"></div>
+
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const DEX="https://api.dexscreener.com";
+const fmt$=n=> (n<0?"-$":"$")+Math.abs(n).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+const fmtP=p=> p>=1?"$"+p.toFixed(4):p>=0.01?"$"+p.toFixed(5):"$"+p.toPrecision(3);
+const fmtBig=n=> n>=1e9?"$"+(n/1e9).toFixed(2)+"B":n>=1e6?"$"+(n/1e6).toFixed(2)+"M":n>=1e3?"$"+(n/1e3).toFixed(1)+"K":fmt$(n);
+const pct=n=> (n>=0?"+":"")+n.toFixed(1)+"%";
+const cls=n=> n>=0?"pos":"neg";
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+/* ---------- state ---------- */
+let S;
+try{ S=JSON.parse(localStorage.getItem("bxdemo1"))||null }catch(e){ S=null }
+if(!S||typeof S.cash!=="number") S={cash:100,startCash:100,positions:{},journal:[],realized:0,fees:0,wins:0,losses:0,
+  settings:{amount:5,feeSol:0.0001,slippage:15,autoSell:true}};
+const save=()=>{try{localStorage.setItem("bxdemo1",JSON.stringify(S))}catch(e){}};
+let solUsd=0, current=null, priceHist={}; // ca -> [prices]
+
+function toast(msg){const t=$("toast");t.textContent=msg;t.classList.add("show");clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove("show"),3400)}
+const feeUsd=()=>S.settings.feeSol*(solUsd||150);
+
+/* ---------- data ---------- */
+async function jget(url){const r=await fetch(url);if(!r.ok)throw new Error(r.status);return r.json()}
+function bestPair(pairs,ca){
+  const sol=(pairs||[]).filter(p=>p.chainId==="solana"&&p.priceUsd&&(!ca||p.baseToken.address===ca));
+  sol.sort((a,b)=>(b.liquidity?.usd||0)-(a.liquidity?.usd||0));
+  return sol[0]||null;
+}
+async function fetchToken(ca){
+  const d=await jget(`${DEX}/latest/dex/tokens/${encodeURIComponent(ca)}`);
+  return bestPair(d.pairs,ca)||bestPair(d.pairs);
+}
+async function fetchSol(){
+  try{const d=await jget(`${DEX}/latest/dex/tokens/So11111111111111111111111111111111111111112`);
+    const p=bestPair(d.pairs); if(p){solUsd=parseFloat(p.priceUsd);$("solPrice").textContent="SOL "+fmt$(solUsd)}}catch(e){}
+}
+async function fetchRug(ca){
+  try{return await jget(`https://api.rugcheck.xyz/v1/tokens/${encodeURIComponent(ca)}/report`)}catch(e){return null}
+}
+
+/* ---------- token view ---------- */
+function ageStr(ts){if(!ts)return"—";const m=(Date.now()-ts)/60000;if(m<60)return Math.max(1,Math.round(m))+"m";if(m<1440)return (m/60).toFixed(1)+"h";return (m/1440).toFixed(1)+"d"}
+function rugPanel(p,rug){
+  const warns=[];let level="good";
+  const liq=p.liquidity?.usd||0, fdv=p.fdv||p.marketCap||0;
+  if(liq<3000){warns.push("🚨 Liquidity under $3K — exit may be impossible.");level="bad"}
+  else if(liq<15000){warns.push("⚠️ Thin liquidity ("+fmtBig(liq)+") — heavy slippage on exit.");if(level==="good")level="mid"}
+  if(fdv&&liq/fdv<0.03){warns.push("⚠️ Liquidity is only "+(liq/fdv*100).toFixed(1)+"% of market cap.");if(level==="good")level="mid"}
+  if(p.pairCreatedAt&&(Date.now()-p.pairCreatedAt)<30*60000){warns.push("⚠️ Pair under 30 minutes old — peak rug window.");if(level==="good")level="mid"}
+  const sells=p.txns?.h1?.sells||0,buys=p.txns?.h1?.buys||0;
+  if(sells>buys*1.8&&sells>20){warns.push("⚠️ Sell pressure: "+sells+" sells vs "+buys+" buys (1h).");if(level==="good")level="mid"}
+  if(!p.info?.socials?.length&&!p.info?.websites?.length){warns.push("⚠️ No socials/website on DexScreener — no lore, no trade (your rule).");if(level==="good")level="mid"}
+  let rugHtml="";
+  if(rug){
+    const top10=(rug.topHolders||[]).slice(0,10).reduce((a,h)=>a+(h.pct||0),0);
+    const risks=(rug.risks||[]).filter(r=>r.level==="danger"||r.level==="warn");
+    if(top10>30){warns.push("🚨 Top 10 wallets hold "+top10.toFixed(1)+"% — above your 30% line.");level="bad"}
+    else if(top10>20){warns.push("⚠️ Top 10 wallets hold "+top10.toFixed(1)+"% (incl. pools).");if(level==="good")level="mid"}
+    if(rug.mintAuthority) {warns.push("🚨 Mint authority still active — supply can be inflated.");level="bad"}
+    if(rug.freezeAuthority){warns.push("🚨 Freeze authority active — your tokens could be frozen.");level="bad"}
+    if(rug.rugged){warns.push("🚨 RugCheck flags this token as RUGGED.");level="bad"}
+    risks.slice(0,3).forEach(r=>{if(!/mint|freeze/i.test(r.name))warns.push((r.level==="danger"?"🚨 ":"⚠️ ")+esc(r.name)+(r.value?": "+esc(r.value):""))});
+    rugHtml=`<div class="kv">
+      <span class="k">RugCheck score</span><span class="v">${rug.score_normalised??"—"}/100 ${rug.score_normalised<=15?"(clean)":rug.score_normalised<=40?"(caution)":"(danger)"}</span>
+      <span class="k">Top 10 holders</span><span class="v">${top10.toFixed(1)}%</span>
+      <span class="k">Holders</span><span class="v">${(rug.totalHolders||0).toLocaleString()}</span>
+      <span class="k">Mint / freeze</span><span class="v">${rug.mintAuthority?"⚠️ mint on":"mint off"} · ${rug.freezeAuthority?"⚠️ freeze on":"freeze off"}</span>
+    </div>`;
+  }else{
+    warns.push("ℹ️ No RugCheck report yet (brand-new token?) — top-10 unknown, treat as guilty until proven.");
+    if(level==="good")level="mid";
+  }
+  if(!warns.length)warns.push("✅ No major flags: liquidity, age, holders and authorities look sane. Still a memecoin — size like it can go to zero.");
+  return `<div class="warn ${level}">${warns.join("<br>")}</div>${rugHtml}`;
+}
+function renderToken(p,rug){
+  current=p;
+  const ca=p.baseToken.address, price=parseFloat(p.priceUsd);
+  (priceHist[ca]=priceHist[ca]||[]).push(price); if(priceHist[ca].length>60)priceHist[ca].shift();
+  const ch=p.priceChange||{};
+  $("tokenBox").innerHTML=`
+    <div class="tok" style="cursor:default">
+      ${p.info?.imageUrl?`<img src="${esc(p.info.imageUrl)}" onerror="this.style.display='none'">`:`<img alt="">`}
+      <div><div class="nm">$${esc(p.baseToken.symbol)} <span class="mut" style="font-weight:600">${esc(p.baseToken.name)}</span></div>
+      <div class="sm mono">${esc(ca.slice(0,6))}…${esc(ca.slice(-4))} · ${esc(p.dexId)} · age ${ageStr(p.pairCreatedAt)}</div></div>
+      <div class="rt"><div class="pr mono">${fmtP(price)}</div><div class="chg ${cls(ch.h1||0)}">${pct(ch.h1||0)} 1h</div></div>
+    </div>
+    <canvas id="spark" width="700" height="128"></canvas>
+    <div class="kv">
+      <span class="k">Market cap</span><span class="v">${fmtBig(p.marketCap||p.fdv||0)}</span>
+      <span class="k">Liquidity</span><span class="v">${fmtBig(p.liquidity?.usd||0)}</span>
+      <span class="k">5m / 1h / 24h</span><span class="v"><span class="${cls(ch.m5||0)}">${pct(ch.m5||0)}</span> · <span class="${cls(ch.h1||0)}">${pct(ch.h1||0)}</span> · <span class="${cls(ch.h24||0)}">${pct(ch.h24||0)}</span></span>
+      <span class="k">Txns 1h (B/S)</span><span class="v">${p.txns?.h1?.buys||0} / ${p.txns?.h1?.sells||0}</span>
+      <span class="k">Volume 24h</span><span class="v">${fmtBig(p.volume?.h24||0)}</span>
+      <span class="k">Chart</span><span class="v"><a href="${esc(p.url)}" target="_blank" rel="noopener">DexScreener ↗</a></span>
+    </div>
+    <div id="rugBox">${rug===undefined?'<div class="warn mid">Checking RugCheck…</div>':rugPanel(p,rug)}</div>`;
+  $("tradeBox").style.display="block";
+  drawSpark(ca); renderFill();
+}
+function drawSpark(ca){
+  const c=$("spark");if(!c)return;const h=priceHist[ca]||[];const x=c.getContext("2d");
+  x.clearRect(0,0,c.width,c.height);
+  if(h.length<2){x.fillStyle="#9a9aa5";x.font="24px sans-serif";x.fillText("Live price line builds as prices refresh (12s)…",10,70);return}
+  const mn=Math.min(...h),mx=Math.max(...h),rg=(mx-mn)||mx*0.01||1;
+  x.beginPath();x.lineWidth=3;x.strokeStyle=h[h.length-1]>=h[0]?"#22c55e":"#ef4444";
+  h.forEach((v,i)=>{const px=i/(h.length-1)*(c.width-16)+8,py=c.height-10-((v-mn)/rg)*(c.height-24);i?x.lineTo(px,py):x.moveTo(px,py)});
+  x.stroke();
+}
+async function loadToken(ca){
+  $("tokenBox").innerHTML='<div class="small" style="padding:12px 0">Loading live pair…</div>';
+  try{
+    const p=await fetchToken(ca);
+    if(!p){$("tokenBox").innerHTML='<div class="warn bad">No Solana pair found for that CA. Check the address and try again.</div>';$("tradeBox").style.display="none";return}
+    renderToken(p,undefined);
+    const rug=await fetchRug(p.baseToken.address);
+    if(current&&current.baseToken.address===p.baseToken.address){const rb=$("rugBox");if(rb)rb.innerHTML=rugPanel(p,rug)}
+  }catch(e){$("tokenBox").innerHTML='<div class="warn bad">Could not reach DexScreener. Check connection and retry.</div>'}
+}
+
+/* ---------- trading ---------- */
+function impact(usd,liq){ if(!liq)return S.settings.slippage/100; return Math.min(S.settings.slippage/100, usd/(liq*2)); }
+function renderFill(){
+  if(!current)return;
+  const amt=S.settings.amount,price=parseFloat(current.priceUsd),liq=current.liquidity?.usd||0;
+  const imp=impact(amt,liq),fee=feeUsd();
+  $("fillPreview").innerHTML=`
+    <span class="k">You spend</span><span class="v">${fmt$(amt)} + ${fmt$(fee)} fee</span>
+    <span class="k">Est. fill price</span><span class="v">${fmtP(price*(1+imp))} <span class="mut">(impact ${(imp*100).toFixed(2)}%)</span></span>
+    <span class="k">You receive ≈</span><span class="v">${(amt/(price*(1+imp))).toLocaleString(undefined,{maximumFractionDigits:2})} $${esc(current.baseToken.symbol)}</span>
+    <span class="k">Fee eats</span><span class="v ${fee/amt>0.05?"neg":"pos"}">${(fee/amt*100).toFixed(2)}% of trade</span>`;
+  $("buyBtn").textContent=`BUY ${fmt$(amt)} of $${current.baseToken.symbol}`;
+}
+function log(tag,sym,detail,pnl){
+  S.journal.unshift({t:Date.now(),tag,sym,detail,pnl:pnl??null});
+  if(S.journal.length>200)S.journal.length=200;
+}
+function buy(){
+  if(!current)return;
+  const amt=S.settings.amount,fee=feeUsd(),price=parseFloat(current.priceUsd);
+  if(amt+fee>S.cash){toast(`Not enough demo cash: need ${fmt$(amt+fee)}, have ${fmt$(S.cash)}`);return}
+  const imp=impact(amt,current.liquidity?.usd||0),fill=price*(1+imp),qty=amt/fill;
+  const ca=current.baseToken.address;
+  S.cash-=amt+fee;S.fees+=fee;
+  const ex=S.positions[ca];
+  if(ex){ // average in, fresh ladder
+    ex.avg=(ex.avg*ex.qty+amt)/(ex.qty+qty);ex.qty+=qty;ex.origQty=ex.qty;ex.invested+=amt;
+    ex.tp1=false;ex.tp2=false;ex.price=price;ex.liq=current.liquidity?.usd||0;
+  }else{
+    S.positions[ca]={ca,sym:current.baseToken.symbol,name:current.baseToken.name,qty,origQty:qty,avg:fill,invested:amt,
+      price,liq:current.liquidity?.usd||0,tp1:false,tp2:false,openedAt:Date.now(),realized:0};
+  }
+  log("BUY",current.baseToken.symbol,`${fmt$(amt)} @ ${fmtP(fill)} · fee ${fmt$(fee)}`);
+  save();renderAll();toast(`✅ Demo bought ${fmt$(amt)} of $${current.baseToken.symbol} @ ${fmtP(fill)}`);
+}
+function sellQty(pos,qty,price,tag,reason){
+  qty=Math.min(qty,pos.qty);if(qty<=0)return 0;
+  const imp=impact(qty*price,pos.liq),fill=price*(1-imp);
+  const gross=qty*fill,fee=Math.min(feeUsd(),gross*0.5),proceeds=gross-fee;
+  const costBasis=pos.avg*qty,pnl=proceeds-costBasis;
+  S.cash+=proceeds;S.fees+=fee;S.realized+=pnl;pos.realized+=pnl;
+  pos.qty-=qty;pos.invested=Math.max(0,pos.invested-costBasis);
+  if(pos.qty<=pos.origQty*0.0001){ if(pos.realized>=0)S.wins++;else S.losses++; delete S.positions[pos.ca]; }
+  log(tag,pos.sym,`${reason} · ${fmt$(proceeds)} @ ${fmtP(fill)} · fee ${fmt$(fee)}`,pnl);
+  return pnl;
+}
+function manualSell(ca,frac){
+  const pos=S.positions[ca];if(!pos)return;
+  const pnl=sellQty(pos,pos.qty*frac,pos.price,"SELL",`Sold ${Math.round(frac*100)}%`);
+  save();renderAll();toast(`Sold $${pos.sym} — PnL ${fmt$(pnl)}`);
+}
+function checkAutoSell(){
+  if(!S.settings.autoSell)return;
+  let changed=false;
+  for(const ca of Object.keys(S.positions)){
+    const pos=S.positions[ca];if(!pos||!pos.price)continue;
+    const mult=pos.price/pos.avg;
+    if(mult<=0.5){const pnl=sellQty(pos,pos.qty,pos.price,"SL","🛑 Stop-loss −50% hit");toast(`🛑 SL: $${pos.sym} stopped out, PnL ${fmt$(pnl)}`);changed=true;continue}
+    if(!pos.tp1&&mult>=2&&S.positions[ca]){pos.tp1=true;const pnl=sellQty(pos,pos.origQty*0.5,pos.price,"TP","🎯 TP1 2x — sold 50%");toast(`🎯 TP1: $${pos.sym} 2x, banked ${fmt$(pnl)} profit`);changed=true}
+    if(S.positions[ca]&&!pos.tp2&&mult>=5){pos.tp2=true;const pnl=sellQty(pos,pos.origQty*0.25,pos.price,"TP","🎯 TP2 5x — sold 25%");toast(`🎯 TP2: $${pos.sym} 5x, banked ${fmt$(pnl)} profit`);changed=true}
+  }
+  if(changed){save();renderAll()}
+}
+
+/* ---------- render ---------- */
+function renderAll(){
+  const poss=Object.values(S.positions);
+  const inPos=poss.reduce((a,p)=>a+p.qty*p.price,0);
+  const unreal=poss.reduce((a,p)=>a+(p.qty*p.price-p.avg*p.qty),0);
+  const equity=S.cash+inPos,totalPnl=equity-S.startCash;
+  $("equity").textContent=fmt$(equity);
+  $("equitySub").innerHTML=`Started ${fmt$(S.startCash)} · total PnL <b class="${cls(totalPnl)}">${fmt$(totalPnl)} (${S.startCash?pct(totalPnl/S.startCash*100):"—"})</b>`;
+  $("cash").textContent=fmt$(S.cash);$("inPos").textContent=fmt$(inPos);
+  $("realized").innerHTML=`<span class="${cls(S.realized)}">${fmt$(S.realized)}</span>`;
+  $("unrealized").innerHTML=`<span class="${cls(unreal)}">${fmt$(unreal)}</span>`;
+  const closed=S.wins+S.losses;
+  $("winrate").textContent=closed?Math.round(S.wins/closed*100)+"% ("+S.wins+"/"+closed+")":"—";
+  $("feesPaid").textContent=fmt$(S.fees);
+  $("posCount").textContent=poss.length?poss.length+" open":"";
+  $("positions").innerHTML=poss.length?poss.map(p=>{
+    const mult=p.price/p.avg,val=p.qty*p.price,pnl=val-p.avg*p.qty;
+    const barW=Math.min(100,mult/5*100);
+    return `<div class="position">
+      <div class="top"><span class="sym">$${esc(p.sym)}</span><span class="mult ${cls(mult-1)}">${mult.toFixed(2)}x</span></div>
+      <div class="small">Entry ${fmtP(p.avg)} → now ${fmtP(p.price)} · value <b>${fmt$(val)}</b> · PnL <b class="${cls(pnl)}">${fmt$(pnl)}</b></div>
+      <div class="bar"><i style="width:${barW}%"></i></div>
+      <div class="rules"><span>🛑 SL 0.50x</span><b class="${p.tp1?"done":""}">🎯 50% @ 2x</b><b class="${p.tp2?"done":""}">🎯 25% @ 5x</b><span>🚀 25% runner</span></div>
+      <div class="row" style="margin-top:11px">
+        <button onclick="manualSell('${p.ca}',0.25)">Sell 25%</button>
+        <button onclick="manualSell('${p.ca}',0.5)">Sell 50%</button>
+        <button onclick="manualSell('${p.ca}',1)" style="border-color:var(--red);color:var(--red)">Sell all</button>
+        <button class="ghost" onclick="loadToken('${p.ca}');window.scrollTo({top:0,behavior:'smooth'})">View</button>
+      </div></div>`;
+  }).join(""):'<div class="small">No positions yet. Load a token above or pick from trending, set your amount, hit BUY.</div>';
+  $("journal").innerHTML=S.journal.length?S.journal.slice(0,40).map(j=>`
+    <div class="jrow"><span class="tag ${j.tag}">${j.tag}</span>
+      <span><b>$${esc(j.sym)}</b> <span class="mut">${esc(j.detail)}</span><br><span class="mut" style="font-size:11px">${new Date(j.t).toLocaleString()}</span></span>
+      ${j.pnl!==null?`<span class="mono ${cls(j.pnl)}" style="margin-left:auto;font-weight:800">${fmt$(j.pnl)}</span>`:""}
+    </div>`).join(""):'<div class="small">Every demo buy, sell, take-profit and stop-loss lands here.</div>';
+  // settings UI sync
+  document.querySelectorAll("#amtPresets button").forEach(b=>b.classList.toggle("on",+b.dataset.amt===S.settings.amount));
+  document.querySelectorAll("#feePresets button").forEach(b=>b.classList.toggle("on",+b.dataset.fee===S.settings.feeSol));
+  $("slip").value=S.settings.slippage;$("slipVal").textContent=S.settings.slippage+"%";
+  $("autoSell").checked=S.settings.autoSell;
+  const f=feeUsd();
+  $("feeNote").innerHTML=`Fee ≈ <b>${fmt$(f)}</b> per trade at current SOL price. On a $1 trade that's <b class="${f>0.05?"neg":"pos"}">${(f*100).toFixed(1)}%</b> gone before price moves — that's why Low is default for small capital. Round trip (buy+sell) ≈ ${fmt$(f*2)}.`;
+  renderFill();
+}
+
+/* ---------- trending + search ---------- */
+async function loadTrending(){
+  try{
+    const boosts=await jget(`${DEX}/token-boosts/top/v1`);
+    const cas=[...new Set(boosts.filter(b=>b.chainId==="solana").map(b=>b.tokenAddress))].slice(0,14);
+    const d=await jget(`${DEX}/latest/dex/tokens/${cas.join(",")}`);
+    const byCa={};
+    (d.pairs||[]).filter(p=>p.chainId==="solana"&&p.priceUsd).forEach(p=>{
+      const ca=p.baseToken.address;
+      if(!byCa[ca]||(p.liquidity?.usd||0)>(byCa[ca].liquidity?.usd||0))byCa[ca]=p;
+    });
+    const list=cas.map(ca=>byCa[ca]).filter(Boolean).slice(0,10);
+    $("trending").innerHTML=list.map(p=>`
+      <div class="tok" onclick="loadToken('${p.baseToken.address}');window.scrollTo({top:0,behavior:'smooth'})">
+        ${p.info?.imageUrl?`<img src="${esc(p.info.imageUrl)}" onerror="this.style.display='none'">`:`<img alt="">`}
+        <div><div class="nm">$${esc(p.baseToken.symbol)}</div><div class="sm">MC ${fmtBig(p.marketCap||p.fdv||0)} · Liq ${fmtBig(p.liquidity?.usd||0)} · ${ageStr(p.pairCreatedAt)}</div></div>
+        <div class="rt"><div class="pr mono">${fmtP(parseFloat(p.priceUsd))}</div><div class="chg ${cls(p.priceChange?.h1||0)}">${pct(p.priceChange?.h1||0)} 1h</div></div>
+      </div>`).join("")||'<div class="small">No trending pairs returned right now.</div>';
+  }catch(e){$("trending").innerHTML='<div class="small">Trending unavailable right now — paste a CA above instead.</div>'}
+}
+async function searchOrLoad(){
+  const q=$("caInput").value.trim();if(!q)return;
+  if(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(q)){loadToken(q);return}
+  $("tokenBox").innerHTML='<div class="small" style="padding:12px 0">Searching Solana pairs…</div>';
+  try{
+    const d=await jget(`${DEX}/latest/dex/search?q=${encodeURIComponent(q)}`);
+    const seen={},list=(d.pairs||[]).filter(p=>p.chainId==="solana"&&p.priceUsd)
+      .sort((a,b)=>(b.liquidity?.usd||0)-(a.liquidity?.usd||0))
+      .filter(p=>{const ca=p.baseToken.address;if(seen[ca])return false;seen[ca]=1;return true}).slice(0,6);
+    $("tokenBox").innerHTML=list.length?list.map(p=>`
+      <div class="tok" onclick="loadToken('${p.baseToken.address}')">
+        ${p.info?.imageUrl?`<img src="${esc(p.info.imageUrl)}" onerror="this.style.display='none'">`:`<img alt="">`}
+        <div><div class="nm">$${esc(p.baseToken.symbol)} <span class="mut" style="font-weight:600">${esc(p.baseToken.name)}</span></div>
+        <div class="sm">MC ${fmtBig(p.marketCap||p.fdv||0)} · Liq ${fmtBig(p.liquidity?.usd||0)}</div></div>
+        <div class="rt"><div class="pr mono">${fmtP(parseFloat(p.priceUsd))}</div><div class="chg ${cls(p.priceChange?.h1||0)}">${pct(p.priceChange?.h1||0)} 1h</div></div>
+      </div>`).join(""):'<div class="warn mid">No Solana pairs matched that search.</div>';
+    $("tradeBox").style.display="none";
+  }catch(e){$("tokenBox").innerHTML='<div class="warn bad">Search failed — check connection.</div>'}
+}
+
+/* ---------- live refresh ---------- */
+async function refreshPrices(){
+  const cas=Object.keys(S.positions);
+  if(current&&!cas.includes(current.baseToken.address))cas.push(current.baseToken.address);
+  if(cas.length){
+    try{
+      const d=await jget(`${DEX}/latest/dex/tokens/${cas.slice(0,30).join(",")}`);
+      const byCa={};
+      (d.pairs||[]).filter(p=>p.chainId==="solana"&&p.priceUsd).forEach(p=>{
+        const ca=p.baseToken.address;
+        if(!byCa[ca]||(p.liquidity?.usd||0)>(byCa[ca].liquidity?.usd||0))byCa[ca]=p;
+      });
+      for(const ca of Object.keys(S.positions)){
+        const p=byCa[ca];if(p){S.positions[ca].price=parseFloat(p.priceUsd);S.positions[ca].liq=p.liquidity?.usd||S.positions[ca].liq}
+      }
+      if(current&&byCa[current.baseToken.address]){
+        const rugBox=$("rugBox")?.innerHTML;
+        renderToken(byCa[current.baseToken.address],undefined);
+        if(rugBox&&$("rugBox"))$("rugBox").innerHTML=rugBox;
+      }
+      save();
+    }catch(e){}
+  }
+  checkAutoSell();renderAll();
+}
+
+/* ---------- wiring ---------- */
+$("caGo").onclick=searchOrLoad;
+$("caInput").addEventListener("keydown",e=>{if(e.key==="Enter")searchOrLoad()});
+$("buyBtn").onclick=buy;
+$("trendRefresh").onclick=loadTrending;
+document.querySelectorAll("#balPresets button[data-bal]").forEach(b=>b.onclick=()=>{
+  S.cash=+b.dataset.bal;S.startCash=S.cash+Object.values(S.positions).reduce((a,p)=>a+p.qty*p.price,0);
+  save();renderAll();toast("Demo cash set to "+fmt$(S.cash));
+});
+$("balSet").onclick=()=>{const v=parseFloat($("balCustom").value);if(v>0){S.cash=v;S.startCash=v+Object.values(S.positions).reduce((a,p)=>a+p.qty*p.price,0);save();renderAll();toast("Demo cash set to "+fmt$(v))}};
+document.querySelectorAll("#amtPresets button").forEach(b=>b.onclick=()=>{S.settings.amount=+b.dataset.amt;save();renderAll()});
+$("amtCustom").addEventListener("input",e=>{const v=parseFloat(e.target.value);if(v>0){S.settings.amount=v;save();renderAll()}});
+document.querySelectorAll("#feePresets button").forEach(b=>b.onclick=()=>{S.settings.feeSol=+b.dataset.fee;save();renderAll()});
+$("slip").addEventListener("input",e=>{S.settings.slippage=+e.target.value;save();renderAll()});
+$("autoSell").addEventListener("change",e=>{S.settings.autoSell=e.target.checked;save();toast(e.target.checked?"Auto-sell ladder ON: 50%@2x · 25%@5x · SL −50%":"Auto-sell OFF — manual exits only")});
+$("resetBtn").onclick=()=>{if(confirm("Wipe demo balance, positions and journal?")){
+  S={cash:100,startCash:100,positions:{},journal:[],realized:0,fees:0,wins:0,losses:0,settings:S.settings};
+  save();renderAll();toast("Demo reset to $100")}};
+
+renderAll();fetchSol().then(renderAll);loadTrending();
+setInterval(refreshPrices,12000);
+setInterval(fetchSol,60000);
+</script>
+</body>
+</html>

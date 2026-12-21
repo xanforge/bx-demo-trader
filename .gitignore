@@ -1,0 +1,7 @@
+.env
+demo_state.json
+.bot.pid
+bot.log
+__pycache__/
+*.pyc
+admin_owner.json
