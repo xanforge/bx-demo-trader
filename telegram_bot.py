@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-BX Demo Trader — Telegram bot (DEMO ONLY, Trojan-style, multi-chain).
+BX Trader — Telegram bot (Trojan-style, multi-chain).
 
 Multi-chain memecoin trading on:
-  Solana · Ethereum · Base · BSC · Arbitrum
+  Solana · Ethereum · Base · BSC · Arbitrum · TON
 Paste a CA — chain auto-detected from DexScreener pairs (highest-liquidity
 pair among supported chains; force one with /buy base <CA>).
-No wallet, no keys, no real funds. State is a local JSON file per chat.
+State is a local JSON file per chat.
 
 Token: Secure Vault surrogate (custom.telegram-bot) first, then
 $TELEGRAM_BOT_TOKEN, then .env beside this file. Never print the token.
@@ -28,12 +28,15 @@ RugCheck (Solana) and GoPlus token security (EVM) when reachable.
 
 Dry run (no token, no network):  python3 telegram_bot.py --selftest
 """
+import http.client
 import json
 import os
 import re
+import ssl
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -66,7 +69,7 @@ def load_token():
 TOKEN = load_token()
 API = f"https://api.telegram.org/bot{TOKEN}"
 DEX = "https://api.dexscreener.com"
-STATE_FILE = os.path.join(HERE, "demo_state.json")
+STATE_FILE = os.environ.get("BX_STATE_FILE") or os.path.join(HERE, "demo_state.json")
 ADMIN_FILE = os.path.join(HERE, "admin.json")  # private, gitignored
 
 
@@ -106,24 +109,26 @@ CHAINS = {
     "base":     {"name": "Base",     "fee_usd": 0.05, "fee_label": "~$0.05 gas"},
     "bsc":      {"name": "BSC",      "fee_usd": 0.10, "fee_label": "~$0.10 gas"},
     "arbitrum": {"name": "Arbitrum", "fee_usd": 0.10, "fee_label": "~$0.10 gas"},
+    "ton":      {"name": "TON",      "fee_usd": 0.05, "fee_label": "~$0.05 gas"},
 }
 CHAIN_ALIASES = {"sol": "solana", "eth": "ethereum", "ethereum": "ethereum",
                  "base": "base", "bsc": "bsc", "bnb": "bsc",
-                 "arb": "arbitrum", "arbitrum": "arbitrum", "solana": "solana"}
+                 "arb": "arbitrum", "arbitrum": "arbitrum", "solana": "solana", "ton": "ton"}
 GOPLUS_CHAIN_ID = {"ethereum": "1", "bsc": "56", "base": "8453",
                    "arbitrum": "42161"}
 
 SOL_CA_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 EVM_CA_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
+TON_CA_RE = re.compile(r"^(EQ|UQ)[A-Za-z0-9_-]{46}$")
 _lock = threading.Lock()
 
 
 def is_ca(s):
-    return bool(SOL_CA_RE.match(s) or EVM_CA_RE.match(s))
+    return bool(SOL_CA_RE.match(s) or EVM_CA_RE.match(s) or TON_CA_RE.match(s))
 
 
 def norm_ca(chain, ca):
-    return ca.lower() if chain != "solana" else ca
+    return ca.lower() if chain not in ("solana", "ton") else ca
 
 
 def pos_key(chain, ca):
@@ -135,13 +140,42 @@ def split_key(key):
     return chain, ca
 
 
-def http_json(url, payload=None, timeout=20):
+def _is_transient(e):
+    """Connection drops worth retrying: remote-closed, reset/EOF, DNS/
+    connect failures, timeouts, and HTTP 429/5xx. Other 4xx are real
+    answers (bad request, not-modified) — retrying only repeats them."""
+    if isinstance(e, urllib.error.HTTPError):
+        return e.code == 429 or e.code >= 500
+    return isinstance(e, (http.client.RemoteDisconnected,
+                          ConnectionResetError, ConnectionAbortedError,
+                          BrokenPipeError, TimeoutError, ssl.SSLError,
+                          urllib.error.URLError))
+
+
+def _urlopen_retry(req, timeout=20, attempts=3):
+    """urlopen with backoff on transient drops (e.g. DexScreener /
+    Telegram 'Remote end closed connection without response'), which
+    used to fail sells/profile outright. Request body is bytes, so the
+    same Request can be resent."""
+    delay = 0.5
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read()
+        except Exception as e:
+            if attempt == attempts - 1 or not _is_transient(e):
+                raise
+            time.sleep(delay)
+            delay *= 3
+
+
+def http_json(url, payload=None, timeout=20, attempts=3):
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(url, data=data,
                                  headers={"Content-Type": "application/json",
                                           "User-Agent": "bx-demo-trader/2.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode())
+    return json.loads(_urlopen_retry(req, timeout=timeout,
+                                     attempts=attempts).decode())
 
 
 # ---------- Telegram helpers (inline keyboards, Trojan-style) ----------
@@ -158,7 +192,8 @@ MAIN_KB = kb([
     [("👁️ Watchlist", "m:watchlist"), ("⏳ Orders", "m:orders")],
     [("🎯 Set amount", "m:amount"), ("🏦 Adjust balance", "m:adjustbal")],
     [("⚙️ Presets", "m:presets"), ("⛓️ Chains", "m:chains")],
-    [("🧾 Journal", "m:journal"), ("❓ Help", "m:help")],
+    [("🧾 Journal", "m:journal"), ("📸 PnL Card", "m:pnl")],
+    [("❓ Help", "m:help")],
 ])
 ADMIN_KB = kb([
     [("📊 Overview", "adm:overview"), ("👥 Users", "adm:users")],
@@ -203,7 +238,8 @@ def sell_kb(key):
     return kb([
         [("🔴 Sell 25%", f"sell:25:{key}"), ("🔴 Sell 50%", f"sell:50:{key}"),
          ("🔴 Sell 100%", f"sell:100:{key}")],
-        [("📊 Positions", "m:positions"), ("⬅️ Menu", "m:menu")],
+        [("📸 PnL Card", f"pnl:{key}"), ("📊 Positions", "m:positions")],
+        [("⬅️ Menu", "m:menu")],
     ])
 
 
@@ -228,8 +264,7 @@ def send_document(chat_id, filename, content, caption=""):
     req = urllib.request.Request(
         f"{API}/sendDocument", data=body,
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read().decode())
+    return json.loads(_urlopen_retry(req, timeout=30).decode())
 
 
 def send_photo(chat_id, png_bytes, caption=""):
@@ -245,15 +280,14 @@ def send_photo(chat_id, png_bytes, caption=""):
     req = urllib.request.Request(
         f"{API}/sendPhoto", data=body,
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read().decode())
+    return json.loads(_urlopen_retry(req, timeout=30).decode())
 
 
 # ---------- PnL cards (Rick/Phanes-style, template by PnL tier) ----------
 
 CARD_TEMPLATES = {
     "loss":  {"bg": (24, 10, 14), "accent": (255, 77, 94),
-              "label": "REKT — PAPER CUT", "emoji": "🩸"},
+              "label": "REKT", "emoji": "🩸"},
     "win":   {"bg": (6, 26, 24), "accent": (45, 230, 190),
               "label": "GREEN — BANKED", "emoji": "✅"},
     "2x":    {"bg": (10, 22, 8), "accent": (140, 255, 90),
@@ -276,6 +310,82 @@ def card_template(pct):
     return "win"
 
 
+# PnL-card display (Rick/Phanes-style): SINGLE choice, persisted per user
+# in settings["pnl_display"] — "amount" ($+5.77) OR "pct" (+150.0%) OR
+# "x" (2.50x). Only the chosen one shows on card + caption + reply text.
+# Legacy pnl_show_amount/pnl_mode are kept in sync for old state/buttons.
+def fmt_growth(pct, mode="pct"):
+    if mode == "x":
+        mult = max(0.0, 1 + pct / 100)
+        if mult >= 100:
+            return f"{mult:,.0f}x"
+        if mult >= 10:
+            return f"{mult:,.1f}x"
+        return f"{mult:,.2f}x"
+    return f"{pct:+,.1f}%"
+
+
+PNL_DISPLAYS = ("amount", "pct", "x")
+PNL_DISPLAY_LABELS = {"amount": "💵 Amount", "pct": "📈 % Percent",
+                      "x": "✖️ X Multiple"}
+
+
+def pnl_display(u):
+    """The one PnL figure shown: "amount" | "pct" | "x".
+
+    Legacy state (amount on/off + %/x) migrates to the growth choice, so
+    a user who picked X no longer also sees the $ amount."""
+    s = (u or {}).get("settings") or {}
+    if s.get("pnl_display") in PNL_DISPLAYS:
+        return s["pnl_display"]
+    return s["pnl_mode"] if s.get("pnl_mode") in ("pct", "x") else "pct"
+
+
+def set_pnl_display(u, display):
+    if display not in PNL_DISPLAYS:
+        return pnl_display(u)
+    u.setdefault("settings", {})["pnl_display"] = display
+    u["settings"]["pnl_show_amount"] = display == "amount"
+    if display in ("pct", "x"):
+        u["settings"]["pnl_mode"] = display
+    return display
+
+
+def fmt_pnl(pnl, pct, display):
+    """The single PnL figure for the chosen display."""
+    if display == "amount":
+        return f"${pnl:+,.2f}"
+    return fmt_growth(pct, display)
+
+
+def pnl_prefs(u):
+    """Back-compat (show_amount, growth_mode) derived from single choice."""
+    display = pnl_display(u)
+    return display == "amount", display if display in ("pct", "x") else "pct"
+
+
+def pnl_kb(u, ref=None):
+    """Single-choice select buttons under a PnL card reply: Amount OR
+    % Percent OR X Multiple (✅ = showing). Tapping one persists it and
+    regenerates the same card(s) (ref = all/total/position key)."""
+    display = pnl_display(u)
+    suffix = f":{ref}" if ref else ""
+    row = [(("✅ " if display == d else "") + PNL_DISPLAY_LABELS[d],
+            f"pnld:{d[0]}{suffix}") for d in PNL_DISPLAYS]
+    return kb([row,
+               [("📸 Regenerate card", f"pnlregen{suffix}"),
+                ("⬅️ Menu", "m:menu")]])
+
+
+def pnl_settings_text(u):
+    display = pnl_display(u)
+    return ("📸 PnL card — show ONE:\n"
+            f"Showing: {PNL_DISPLAY_LABELS[display]}\n"
+            "Pick 💵 Amount, 📈 % Percent or ✖️ X Multiple below — "
+            "only that one shows, card regenerates.\n"
+            "Text: /pnl amount · /pnl pct · /pnl x")
+
+
 def _font(size, bold=True):
     from PIL import ImageFont
     path = ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold
@@ -295,9 +405,23 @@ def _fmt_dur(sec):
     return f"{sec // 86400}d {(sec % 86400) // 3600}h"
 
 
+OPEN_CARD_LABELS = {
+    "loss": "REKT — STILL OPEN", "win": "GREEN — STILL OPEN",
+    "2x": "2X CLUB — STILL OPEN", "moon": "MOONSHOT 5X+ — STILL OPEN",
+}
+
+
 def pnl_card_png(sym, chain, pnl, pct, entry, exit_price, duration_sec,
-                 tag="SELL", name=""):
-    """1200x675 shareable PnL card PNG. Template auto by PnL tier."""
+                 tag="SELL", name="", open_position=False, heading=None,
+                 label=None, custom_rows=None, show_amount=True,
+                 mode="pct"):
+    """1200x675 shareable PnL card PNG. Template auto by PnL tier.
+
+    open_position=True renders an unrealized-PnL card for a position that
+    stays open (Rick/Phanes-style on-demand card): "Now" instead of "Exit"
+    and a STILL OPEN tier label. mode is the single figure shown:
+    "amount" ($+5.77) OR "pct" (+150.0%) OR "x" (2.50x) — never two.
+    show_amount is legacy and ignored."""
     import io
     import random
     from PIL import Image, ImageDraw
@@ -320,35 +444,36 @@ def pnl_card_png(sym, chain, pnl, pct, entry, exit_price, duration_sec,
     if tpl_name == "loss":
         for x in range(-H, W, 90):
             d.line([(x, H), (x + H, 0)], fill=t["accent"] + (26,), width=22)
-    # BX mark top-left, brand top-right
+    # BX mark top-left only — no top-right brand/disclaimer text.
     d.rounded_rectangle([48, 44, 138, 134], radius=18, fill=t["accent"])
     d.text((93, 89), "BX", font=_font(52), fill=(8, 8, 14), anchor="mm")
-    d.text((W - 52, 62), "BX DEMO TRADER", font=_font(34),
-           fill=(255, 255, 255), anchor="ra")
-    d.text((W - 52, 106), "paper trade · not financial advice",
-           font=_font(22, bold=False), fill=(200, 205, 220), anchor="ra")
-    d.text((52, 168), t['label'], font=_font(34),
+    card_label = label or (OPEN_CARD_LABELS[tpl_name] if open_position
+                           else t['label'])
+    d.text((52, 168), card_label, font=_font(34),
            fill=t["accent"])
-    d.text((52, 222), f"${sym}", font=_font(84), fill=(255, 255, 255))
-    pct_txt = f"{pct:+,.1f}%"
-    pct_font = _font(120 if len(pct_txt) <= 7 else 96)
-    d.text((52, 322), pct_txt, font=pct_font, fill=t["accent"])
-    pnl_x = 52 + d.textlength(pct_txt, font=pct_font) + 36
-    d.text((min(pnl_x, 760), 348), f"${pnl:+,.2f}", font=_font(64),
+    d.text((52, 222), heading or f"${sym}", font=_font(84),
            fill=(255, 255, 255))
+    growth_txt = fmt_pnl(pnl, pct, mode if mode in PNL_DISPLAYS else "pct")
+    growth_font = _font(120 if len(growth_txt) <= 7 else 96)
+    d.text((52, 322), growth_txt, font=growth_font, fill=t["accent"])
     def fp(v):
         return f"${v:,.4f}" if v >= 0.01 else ("$%.6f" % v).rstrip("0")
-    rows = [("Chain", CHAINS.get(chain, {}).get("name", chain)),
-            ("Entry", fp(entry)), ("Exit", fp(exit_price)),
-            ("Held", _fmt_dur(duration_sec)), ("Via", tag)]
-    if name:
-        rows.append(("Trader", name[:12]))
+    if custom_rows is not None:
+        rows = list(custom_rows)
+    else:
+        rows = [("Chain", CHAINS.get(chain, {}).get("name", chain)),
+                ("Entry", fp(entry)),
+                ("Now" if open_position else "Exit", fp(exit_price)),
+                ("Held", _fmt_dur(duration_sec)), ("Via", tag)]
+        if name:
+            rows.append(("Trader", name[:12]))
     x = 52
-    for label, val in rows:
-        d.text((x, 492), label.upper(), font=_font(20, bold=False),
+    step = 188 if len(rows) <= 6 else 164
+    for row_label, val in rows:
+        d.text((x, 492), row_label.upper(), font=_font(20, bold=False),
                fill=(170, 178, 198))
         d.text((x, 524), str(val), font=_font(26), fill=(255, 255, 255))
-        x += 188
+        x += step
     d.text((52, H - 58), "t.me/bxdemotrader_bot",
            font=_font(24, bold=False), fill=(190, 196, 214))
     buf = io.BytesIO()
@@ -356,7 +481,8 @@ def pnl_card_png(sym, chain, pnl, pct, entry, exit_price, duration_sec,
     return buf.getvalue()
 
 
-def profile_card_png(name, rank, equity_v, pnl, winrate, streak):
+def profile_card_png(name, rank, equity_v, pnl, winrate, streak,
+                     show_amount=True):
     import io
     from PIL import Image, ImageDraw
     t = CARD_TEMPLATES["profile"]
@@ -368,14 +494,15 @@ def profile_card_png(name, rank, equity_v, pnl, winrate, streak):
     d.rectangle([18, 18, W - 18, H - 18], outline=t["accent"], width=5)
     d.rounded_rectangle([48, 44, 138, 134], radius=18, fill=t["accent"])
     d.text((93, 89), "BX", font=_font(52), fill=(8, 8, 14), anchor="mm")
-    d.text((W - 52, 62), "BX DEMO TRADER", font=_font(34),
+    d.text((W - 52, 62), "BX TRADER", font=_font(34),
            fill=(255, 255, 255), anchor="ra")
     d.text((52, 190), "TRADER PROFILE", font=_font(36), fill=t["accent"])
     d.text((52, 248), (name or "Trader")[:26], font=_font(88),
            fill=(255, 255, 255))
     d.text((52, 362), rank.encode("ascii", "ignore").decode().strip(),
            font=_font(54), fill=t["accent"])
-    rows = [("Equity", f"${equity_v:,.2f}"), ("PnL", f"${pnl:+,.2f}"),
+    rows = [("Equity", f"${equity_v:,.2f}" if show_amount else "•••"),
+            ("PnL", f"${pnl:+,.2f}" if show_amount else "•••"),
             ("Win rate", winrate), ("Streak", streak)]
     x = 52
     for label, val in rows:
@@ -390,31 +517,235 @@ def profile_card_png(name, rank, equity_v, pnl, winrate, streak):
     return buf.getvalue()
 
 
-def flush_card(chat_id, u):
-    """Send pending PnL/profile card if do_sell/profile queued one."""
-    card = u.pop("pending_card", None)
-    if not card:
-        return
-    try:
-        if card.get("kind") == "chart":
-            png = sparkline_png(card["sym"], card["points"], card.get("title","CHART"))
-            caption = f"📈 ${card['sym']} — BX Demo Trader (paper)"
-        elif card.get("kind") == "profile":
-            png = profile_card_png(card["name"], card["rank"], card["equity"],
-                                   card["pnl"], card["winrate"],
-                                   card["streak"])
-            caption = "👤 Trader profile card — share it"
+
+def journal_summary(u):
+    """Structured journal summary for the graphic card + text reply.
+
+    Headline PnL is realized PnL; per-trade figures follow the user's
+    single PnL display choice (amount OR % OR x — never two). A closed
+    trade's final row shows its TOTAL PnL incl. earlier partial sells
+    in every mode — total cost is reconstructed from the partial-sell
+    history rows for the same token, so a TP1-banked trade never reads
+    as a red final slice."""
+    st = u.get("stats") or {}
+    wins, losses = st.get("wins", 0), st.get("losses", 0)
+    closed = wins + losses
+    display = pnl_display(u)
+    realized = u.get("realized", 0.0)
+    start = u.get("start") or 100.0
+    recent = []
+    hist = u.get("history") or []
+    for idx in range(len(hist) - 1, max(-1, len(hist) - 8), -1):
+        h = hist[idx]
+        side = h.get("side", "?")
+        usd, pnl = h.get("usd", 0.0), h.get("pnl", 0.0)
+        cost = usd - pnl
+        pct = pnl / cost * 100 if cost > 0 else 0.0
+        is_closed_total = h.get("total_pnl") is not None \
+            and h.get("sells", 1) > 1
+        if side == "BUY":
+            figure = f"${usd:,.2f}" if display == "amount" else "IN"
+            tone = "neutral"
+        elif is_closed_total:
+            total_cost, need = cost, h["sells"] - 1
+            for prev in reversed(hist[:idx]):
+                if need <= 0:
+                    break
+                if (prev.get("side") != "BUY"
+                        and prev.get("ca") == h.get("ca")
+                        and prev.get("chain") == h.get("chain")):
+                    total_cost += prev.get("usd", 0.0) - prev.get("pnl", 0.0)
+                    need -= 1
+            total_pct = (h["total_pnl"] / total_cost * 100
+                         if total_cost > 0 and need == 0 else pct)
+            figure = fmt_pnl(h["total_pnl"], total_pct, display)
+            tone = "win" if h["total_pnl"] >= 0 else "loss"
         else:
-            png = pnl_card_png(card["sym"], card["chain"], card["pnl"],
-                               card["pct"], card["entry"], card["exit"],
-                               card["duration"], card.get("tag", "SELL"),
-                               u.get("name", ""))
-            caption = (f"{CARD_TEMPLATES[card_template(card['pct'])]['emoji']} "
-                       f"${card['sym']} {card['pct']:+.1f}% "
-                       f"(${card['pnl']:+,.2f}) — paper trade")
-        send_photo(chat_id, png, caption)
-    except Exception as e:
-        print("card send failed:", e, flush=True)
+            figure = fmt_pnl(pnl, pct, display)
+            tone = "win" if pnl >= 0 else "loss"
+        recent.append({
+            "time": time.strftime("%H:%M", time.localtime(h.get("t", 0))),
+            "side": side, "sym": str(h.get("sym", "?"))[:10],
+            "chain": CHAINS.get(h.get("chain"), {}).get(
+                "name", h.get("chain", "")),
+            "figure": figure, "tone": tone,
+            "closed": h.get("total_pnl") is not None,
+            "total": is_closed_total})
+    return {
+        "name": u.get("name") or "Trader", "display": display,
+        "realized": realized,
+        "realized_pct": realized / start * 100 if start else 0.0,
+        "trades": st.get("buys", 0) + st.get("sells", 0),
+        "buys": st.get("buys", 0), "sells": st.get("sells", 0),
+        "wins": wins, "losses": losses,
+        "winrate": f"{wins / closed * 100:.0f}%" if closed else "—",
+        "streak": (f"{st.get('streak', 0)}W" if st.get("streak", 0) > 0
+                   else f"{abs(st.get('streak', 0))}L"
+                   if st.get("streak", 0) < 0 else "—"),
+        "open": len(u.get("positions") or {}), "recent": recent}
+
+
+def journal_card_png(summary):
+    """1200x675 graphic trade-journal card, same family as PnL/profile
+    cards: realized-PnL headline, trades/win-rate/streak/open stats,
+    and the most recent trades listed on the card."""
+    import io
+    from PIL import Image, ImageDraw
+    t = CARD_TEMPLATES["win" if summary["realized"] >= 0 else "loss"]
+    accent, W, H = t["accent"], 1200, 675
+    img = Image.new("RGB", (W, H), t["bg"])
+    d = ImageDraw.Draw(img, "RGBA")
+    for i in range(0, H, 4):
+        d.line([(0, i), (W, i)], fill=accent + (int(46 * i / H),))
+    d.rectangle([18, 18, W - 18, H - 18], outline=accent, width=5)
+    d.rounded_rectangle([48, 44, 138, 134], radius=18, fill=accent)
+    d.text((93, 89), "BX", font=_font(52), fill=(8, 8, 14), anchor="mm")
+    d.text((W - 52, 62), "BX TRADER", font=_font(34),
+           fill=(255, 255, 255), anchor="ra")
+    d.text((52, 168), "TRADE JOURNAL", font=_font(36), fill=accent)
+    d.text((52, 214), summary["name"][:20], font=_font(64),
+           fill=(255, 255, 255))
+    d.text((52, 306),
+           "REALIZED PNL" if summary["display"] == "amount"
+           else "REALIZED PNL VS START", font=_font(22, bold=False),
+           fill=(170, 178, 198))
+    headline = fmt_pnl(summary["realized"], summary["realized_pct"],
+                       summary["display"])
+    d.text((52, 338), headline,
+           font=_font(96 if len(headline) <= 8 else 76), fill=accent)
+    rows = [("Trades", str(summary["trades"]),
+             f"{summary['buys']} buys / {summary['sells']} sells"),
+            ("Win rate", summary["winrate"],
+             f"{summary['wins']}W / {summary['losses']}L"),
+            ("Streak", summary["streak"], "closed trades"),
+            ("Open", str(summary["open"]), "positions")]
+    x = 52
+    for label, val, sub in rows:
+        d.text((x, 478), label.upper(), font=_font(20, bold=False),
+               fill=(170, 178, 198))
+        d.text((x, 508), val, font=_font(40), fill=(255, 255, 255))
+        d.text((x, 560), sub, font=_font(19, bold=False),
+               fill=(150, 158, 180))
+        x += 158
+    # Recent trades panel (right)
+    px0, py0, px1, py1 = 700, 150, W - 48, 592
+    d.rounded_rectangle([px0, py0, px1, py1], radius=18,
+                        fill=(0, 0, 0, 90), outline=accent, width=2)
+    d.text((px0 + 26, py0 + 20), "RECENT TRADES", font=_font(24),
+           fill=accent)
+    if not summary["recent"]:
+        d.text((px0 + 26, py0 + 84), "No trades yet.",
+               font=_font(28), fill=(255, 255, 255))
+        d.text((px0 + 26, py0 + 128), "Paste a CA to start.",
+               font=_font(22, bold=False), fill=(170, 178, 198))
+    y = py0 + 72
+    tones = {"win": (140, 255, 150), "loss": (255, 110, 125),
+             "neutral": (200, 206, 224)}
+    for r in summary["recent"]:
+        d.text((px0 + 26, y), r["time"], font=_font(20, bold=False),
+               fill=(150, 158, 180))
+        d.text((px0 + 104, y - 3), f"{r['side']} ${r['sym']}",
+               font=_font(25), fill=(255, 255, 255))
+        d.text((px1 - 26, y - 3), r["figure"], font=_font(25),
+               fill=tones[r["tone"]], anchor="ra")
+        sub = r["chain"] + (" · CLOSED TOTAL" if r.get("total")
+                            else " · CLOSED" if r["closed"] else "")
+        d.text((px0 + 104, y + 28), sub, font=_font(18, bold=False),
+               fill=(150, 158, 180))
+        y += 56
+    d.text((52, H - 58), "t.me/bxdemotrader_bot",
+           font=_font(24, bold=False), fill=(190, 196, 214))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def journal_view(u):
+    """Queue the graphic journal card; reply text is the summary."""
+    summary = journal_summary(u)
+    u["pending_card"] = {"kind": "journal", "summary": summary}
+    figure = fmt_pnl(summary["realized"], summary["realized_pct"],
+                     summary["display"])
+    if not summary["recent"]:
+        return ("🧾 Trade journal — no trades yet. Paste a CA to start; "
+                "your journal card is below."), MAIN_KB
+    return (f"🧾 Trade journal — realized PnL {figure} · "
+            f"{summary['trades']} trades · win rate {summary['winrate']} "
+            f"({summary['wins']}W/{summary['losses']}L) · "
+            f"streak {summary['streak']} · {summary['open']} open\n"
+            "Full journal card below — /export for the CSV."), MAIN_KB
+
+
+def _send_one_card(chat_id, u, card):
+    display = pnl_display(u)
+    show_amount = display == "amount"
+    if card.get("kind") == "chart":
+        png = sparkline_png(card["sym"], card["points"], card.get("title", "CHART"))
+        caption = f"📈 ${card['sym']} — BX Trader"
+    elif card.get("kind") == "journal":
+        summary = card["summary"]
+        png = journal_card_png(summary)
+        figure = fmt_pnl(summary["realized"], summary["realized_pct"],
+                         summary["display"])
+        caption = (f"🧾 Trade journal — realized PnL {figure} · "
+                   f"win rate {summary['winrate']} · "
+                   f"streak {summary['streak']}")
+    elif card.get("kind") == "profile":
+        png = profile_card_png(card["name"], card["rank"], card["equity"],
+                               card["pnl"], card["winrate"],
+                               card["streak"], show_amount=show_amount)
+        caption = "👤 Trader profile card — share it"
+    elif card.get("kind") == "pnl_total":
+        rows = [("Positions", str(card["count"]))]
+        if show_amount:
+            rows += [("Cost", f"${card['cost']:,.2f}"),
+                     ("Value", f"${card['value']:,.2f}"),
+                     ("Equity", f"${card['equity']:,.2f}"),
+                     ("Realized", f"${card['realized']:+,.2f}")]
+        if u.get("name"):
+            rows.append(("Trader", u["name"][:12]))
+        png = pnl_card_png(
+            "PORTFOLIO", "multi", card["pnl"], card["pct"],
+            card["cost"], card["value"], card.get("duration", 0),
+            tag="OPEN", name=u.get("name", ""), open_position=True,
+            heading="PORTFOLIO", label="OPEN PnL — TOTAL",
+            custom_rows=rows, mode=display)
+        caption = (f"{CARD_TEMPLATES[card_template(card['pct'])]['emoji']} "
+                   f"Open PnL total {fmt_pnl(card['pnl'], card['pct'], display)}"
+                   f" · {card['count']} position(s) still open")
+    else:
+        is_open = bool(card.get("open"))
+        tags = card.get("sell_tags") or []
+        closed_total = bool(card.get("closed")) and len(tags) > 1
+        png = pnl_card_png(card["sym"], card["chain"], card["pnl"],
+                           card["pct"], card["entry"], card["exit"],
+                           card["duration"], card.get("tag", "SELL"),
+                           u.get("name", ""), open_position=is_open,
+                           label="CLOSED — TOTAL PnL" if closed_total else None,
+                           mode=display)
+        caption = (f"{CARD_TEMPLATES[card_template(card['pct'])]['emoji']} "
+                   f"${card['sym']} {fmt_pnl(card['pnl'], card['pct'], display)} — "
+                   + ("still open, unrealized" if is_open else
+                      f"closed · total incl. {' + '.join(tags)}"
+                      if closed_total else "banked"))
+    send_photo(chat_id, png, caption)
+
+
+def flush_card(chat_id, u):
+    """Send pending PnL/profile cards queued by sell/profile//pnl.
+
+    /pnl queues a list (per-position cards + total) in pending_cards;
+    single-card paths keep using pending_card. Both are drained here."""
+    cards = []
+    single = u.pop("pending_card", None)
+    if single:
+        cards.append(single)
+    cards.extend(u.pop("pending_cards", None) or [])
+    for card in cards:
+        try:
+            _send_one_card(chat_id, u, card)
+        except Exception as e:
+            print("card send failed:", e, flush=True)
 
 
 def edit(chat_id, message_id, text, keyboard=None):
@@ -455,7 +786,8 @@ def save_state(state):
 
 
 DEFAULT_SETTINGS = {"tp1_mult": 2.0, "tp1_pct": 50.0, "tp2_mult": 5.0,
-                    "tp2_pct": 25.0, "sl_mult": 0.5, "preset": "standard"}
+                    "tp2_pct": 25.0, "sl_mult": 0.5, "preset": "standard",
+                    "pnl_display": "pct", "pnl_show_amount": False, "pnl_mode": "pct"}
 # Optional presets: amount/trade + auto-sell ladder. Standard ladder is the default for everyone.
 PRESETS = {
     "safe":   {"amount": 1.0,  "tp1_mult": 1.5, "tp1_pct": 50.0,
@@ -485,6 +817,7 @@ def fresh_user():
             "sniper": {"on": False}, "trail_pct": 0, "breakeven": False,
             "antirug": False, "wick": False, "slippage_pct": 15,
             "copy_target": "", "comp": {}, "referrals": 0, "exported": False,
+            "pnl_last_ref": "",
             "user_id": None, "username": "", "first_seen": None,
             "last_seen": None, "messages": 0,
             "stats": {"buys": 0, "sells": 0, "wins": 0, "losses": 0,
@@ -496,6 +829,10 @@ def user(state, chat_id):
     u = state.setdefault(str(chat_id), fresh_user())
     for k, v in fresh_user().items():
         u.setdefault(k, v)
+    if u["settings"].get("pnl_display") not in PNL_DISPLAYS \
+            and u["settings"].get("pnl_mode") in ("pct", "x"):
+        # Legacy amount+% / amount+x state: keep only the growth choice.
+        u["settings"]["pnl_display"] = u["settings"]["pnl_mode"]
     for k, v in DEFAULT_SETTINGS.items():
         u["settings"].setdefault(k, v)
     # Migrate legacy Solana-only positions (bare CA keys) to chain:CA keys.
@@ -511,7 +848,7 @@ def user(state, chat_id):
 def best_pair(ca, chain=None):
     """Highest-liquidity DexScreener pair for CA on supported chains.
 
-    chain=None auto-detects across Solana/Ethereum/Base/BSC/Arbitrum —
+    chain=None auto-detects across Solana/Ethereum/Base/BSC/Arbitrum/TON/TON —
     an EVM address can exist on several chains, liquidity decides.
     """
     d = http_json(f"{DEX}/latest/dex/tokens/{ca}")
@@ -571,7 +908,34 @@ def resolve(u, ref):
     return None
 
 
+def _trade_aggregates(u, pos):
+    """Cumulative partial-sell totals for this trade (TP1/TP2/manual…).
+
+    New positions carry the fields from buy; legacy open positions
+    reconstruct them from history sells since the position opened, so
+    a close after an upgrade still totals earlier partials."""
+    if "sold_pnl" not in pos:
+        pos["sold_pnl"] = pos["sold_cost"] = 0.0
+        pos["sold_proceeds"] = pos["sold_qty"] = 0.0
+        pos["sell_tags"] = []
+        opened = pos.get("opened_at", 0)
+        for h in u.get("history", []):
+            if (h.get("side") != "BUY" and h.get("ca") == pos.get("ca")
+                    and h.get("chain") == pos.get("chain")
+                    and h.get("t", 0) >= opened):
+                pos["sold_pnl"] += h.get("pnl", 0)
+                pos["sold_proceeds"] += h.get("usd", 0)
+                pos["sold_cost"] += h.get("usd", 0) - h.get("pnl", 0)
+                if h.get("price"):
+                    pos["sold_qty"] += h.get("usd", 0) / h["price"]
+                pos["sell_tags"].append(h.get("side", "SELL"))
+    return pos
+
+
 def do_sell(u, key, qty, price, liq, tag):
+    """Sell qty. Returns slice PnL for a partial sell; when the sell
+    closes the trade, returns TOTAL PnL incl. all previous partial
+    sells (TP1/TP2/manual) — card, log and caller message use that."""
     pos = u["positions"].get(key)
     if not pos or qty <= 0:
         return None
@@ -585,33 +949,63 @@ def do_sell(u, key, qty, price, liq, tag):
     u["cash"] += proceeds
     u["fees"] += fee
     u["realized"] += pnl
+    _trade_aggregates(u, pos)
+    pos["sold_pnl"] += pnl
+    pos["sold_cost"] += pos["avg"] * qty
+    pos["sold_proceeds"] += proceeds
+    pos["sold_qty"] += qty
+    pos["sell_tags"] = pos.get("sell_tags", []) + [tag]
     pos["qty"] -= qty
-    if pos["qty"] <= pos["orig"] * 0.0001:
+    closed = pos["qty"] <= pos["orig"] * 0.0001
+    if closed:
         del u["positions"][key]
     st = u["stats"]
     st["sells"] += 1
-    if pnl >= 0:
-        st["wins"] += 1
-        st["streak"] = st["streak"] + 1 if st["streak"] > 0 else 1
+    # Closed trade: headline PnL/%/exit are the TOTAL across every
+    # partial sell (TP1/TP2/manual/SL…), weighted by cost/qty sold.
+    # Win/loss/streak/best/worst count the CLOSED trade once, on its
+    # total — a TP1 banked in profit then a final slice sold lower is
+    # one winning trade, not 1W/1L and never a REKT.
+    total_pnl = pos["sold_pnl"] if closed else pnl
+    if closed:
+        if total_pnl >= 0:
+            st["wins"] += 1
+            st["streak"] = st["streak"] + 1 if st["streak"] > 0 else 1
+        else:
+            st["losses"] += 1
+            st["streak"] = st["streak"] - 1 if st["streak"] < 0 else -1
+        st["best_streak"] = max(st["best_streak"], st["streak"])
+        st["best"] = max(st["best"], total_pnl)
+        st["worst"] = min(st["worst"], total_pnl)
+    hist = {"t": int(time.time()), "side": tag, "sym": sym,
+            "chain": pos["chain"], "ca": pos["ca"],
+            "usd": round(proceeds, 4), "price": fill,
+            "pnl": round(pnl, 4), "fee": round(fee, 4)}
+    if closed:
+        hist["total_pnl"] = round(total_pnl, 4)
+        hist["sells"] = len(pos["sell_tags"])
+    u["history"].append(hist)
+    if closed and pos["sold_cost"] > 0 and pos["sold_qty"] > 0:
+        card_pnl = total_pnl
+        card_pct = total_pnl / pos["sold_cost"] * 100
+        card_entry = pos["sold_cost"] / pos["sold_qty"]
+        card_exit = pos["sold_proceeds"] / pos["sold_qty"]
     else:
-        st["losses"] += 1
-        st["streak"] = st["streak"] - 1 if st["streak"] < 0 else -1
-    st["best_streak"] = max(st["best_streak"], st["streak"])
-    st["best"] = max(st["best"], pnl)
-    st["worst"] = min(st["worst"], pnl)
-    u["history"].append({"t": int(time.time()), "side": tag, "sym": sym,
-                         "chain": pos["chain"], "ca": pos["ca"],
-                         "usd": round(proceeds, 4), "price": fill,
-                         "pnl": round(pnl, 4), "fee": round(fee, 4)})
+        card_pnl, card_entry, card_exit = pnl, pos["avg"], fill
+        card_pct = (fill / pos["avg"] - 1) * 100 if pos["avg"] else 0
     u["pending_card"] = {
-        "kind": "pnl", "sym": sym, "chain": pos["chain"], "pnl": pnl,
-        "pct": (fill / pos["avg"] - 1) * 100 if pos["avg"] else 0,
-        "entry": pos["avg"], "exit": fill, "tag": tag,
+        "kind": "pnl", "sym": sym, "chain": pos["chain"], "pnl": card_pnl,
+        "pct": card_pct, "entry": card_entry, "exit": card_exit,
+        "tag": tag, "closed": closed, "slice_pnl": pnl,
+        "sell_tags": list(pos["sell_tags"]),
         "duration": time.time() - pos.get("opened_at", time.time())}
     snapshot_equity(u)
     log(u, f"{tag} ${sym} [{CHAINS[pos['chain']]['name']}] "
-           f"${proceeds:,.2f} PnL ${pnl:+,.2f}")
-    return pnl
+           f"${proceeds:,.2f} PnL ${pnl:+,.2f}"
+           + (f" · CLOSED total PnL ${total_pnl:+,.2f} "
+              f"({' + '.join(pos['sell_tags'])})"
+              if closed and len(pos["sell_tags"]) > 1 else ""))
+    return total_pnl
 
 
 def do_buy(u, ca, amt, chain=None):
@@ -621,7 +1015,7 @@ def do_buy(u, ca, amt, chain=None):
     p = best_pair(ca, chain=chain)
     if not p:
         where = f" on {CHAINS[chain]['name']}" if chain else \
-            " on Solana/Ethereum/Base/BSC/Arbitrum"
+            " on Solana/Ethereum/Base/BSC/Arbitrum/TON/TON"
         return f"No pair found for that CA{where}.", MAIN_KB
     chain = p["chainId"]
     ca = norm_ca(chain, p["baseToken"]["address"])
@@ -652,7 +1046,10 @@ def do_buy(u, ca, amt, chain=None):
                                "avg": fill, "price": price,
                                "chain": chain, "ca": ca,
                                "opened_at": time.time(), "peak": price, "liq_buy": liq,
-                               "tp1": False, "tp2": False}
+                               "tp1": False, "tp2": False,
+                               "sold_pnl": 0.0, "sold_cost": 0.0,
+                               "sold_proceeds": 0.0, "sold_qty": 0.0,
+                               "sell_tags": []}
     u["stats"]["buys"] += 1
     u["history"].append({"t": int(time.time()), "side": "BUY", "sym": sym,
                          "chain": chain, "ca": ca, "usd": round(amt, 4),
@@ -721,7 +1118,7 @@ def token_card(u, ca, chain=None):
     p = best_pair(ca, chain=chain)
     if not p:
         where = f" on {CHAINS[chain]['name']}" if chain else \
-            " on Solana/Ethereum/Base/BSC/Arbitrum"
+            " on Solana/Ethereum/Base/BSC/Arbitrum/TON/TON"
         return f"No pair found for that CA{where}.", MAIN_KB
     chain = p["chainId"]
     ca = norm_ca(chain, p["baseToken"]["address"])
@@ -777,7 +1174,7 @@ def chains_text():
         lines.append(f"• {c['name']} — fee {c['fee_label']}/trade")
     lines.append("\nEVM address on several chains? Highest-liquidity pair "
                  "wins. Force one: /buy base <CA> 10")
-    lines.append("Ethereum mainnet gas eats small clips — Base/BSC/Arbitrum/"
+    lines.append("Ethereum mainnet gas eats small clips — Base/BSC/Arbitrum/TON/"
                  "Solana suit $1–$10 demo trades.")
     return "\n".join(lines)
 
@@ -868,6 +1265,140 @@ def queue_profile_card(state, chat_id, u):
                    f"{abs(st['streak'])}L" if st["streak"] < 0 else "—")}
 
 
+def open_pnl_rows(u):
+    """Live unrealized PnL per open position. Refreshes stored prices only —
+    never sells, closes, or touches cash/realized/stats."""
+    rows = []
+    for key, pos in list(u["positions"].items()):
+        try:
+            p = best_pair(pos["ca"], chain=pos["chain"])
+            if p:
+                pos["price"] = float(p["priceUsd"])
+        except Exception:
+            pass
+        price = pos.get("price", pos["avg"])
+        cost = pos["avg"] * pos["qty"]
+        value = pos["qty"] * price
+        rows.append({
+            "key": key, "sym": pos["sym"], "chain": pos["chain"],
+            "ca": pos["ca"], "entry": pos["avg"], "price": price,
+            "cost": cost, "value": value, "pnl": value - cost,
+            "pct": (price / pos["avg"] - 1) * 100 if pos["avg"] else 0.0,
+            "duration": time.time() - pos.get("opened_at", time.time()),
+        })
+    return rows
+
+
+def queue_pnl_cards(u, ref=None):
+    """On-demand PnL cards (Rick/Phanes-style) without closing anything.
+
+    /pnl            -> card per open position (max 8) + total card
+    /pnl total      -> total open-PnL card only
+    /pnl <CA|SYM>   -> card(s) for matching open position(s) only
+    Reply carries single-choice Amount / % / X select buttons
+    (persisted); tapping one regenerates these same card(s) showing
+    only that figure. Cards send via flush_card."""
+    display = pnl_display(u)
+    show_amount = display == "amount"
+    foot = (f"\nShowing: {PNL_DISPLAY_LABELS[display]} only — "
+            f"pick Amount / % / X below to switch.")
+    rows = open_pnl_rows(u)
+    total_cost = sum(r["cost"] for r in rows)
+    total_value = sum(r["value"] for r in rows)
+    total_pnl = total_value - total_cost
+    total_pct = total_pnl / total_cost * 100 if total_cost else 0.0
+    total_card = {"kind": "pnl_total", "pnl": total_pnl, "pct": total_pct,
+                  "cost": total_cost, "value": total_value,
+                  "count": len(rows), "equity": equity(u),
+                  "realized": u.get("realized", 0.0),
+                  "duration": max((r["duration"] for r in rows), default=0)}
+
+    def pos_card(r):
+        return {"kind": "pnl", "open": True, "sym": r["sym"],
+                "chain": r["chain"], "pnl": r["pnl"], "pct": r["pct"],
+                "entry": r["entry"], "exit": r["price"],
+                "tag": "OPEN", "duration": r["duration"]}
+
+    ref_l = (ref or "").strip().lower().lstrip("$")
+    if ref_l in ("total", "all-total", "portfolio"):
+        u.setdefault("pending_cards", []).append(total_card)
+        u["pnl_last_ref"] = "total"
+        eq_line = (f"\nEquity ${equity(u):,.2f} · realized "
+                   f"${u.get('realized', 0.0):+,.2f}") if show_amount else ""
+        return (f"📸 Open PnL total: {fmt_pnl(total_pnl, total_pct, display)}"
+                f" across {len(rows)} open position(s) "
+                f"— nothing closed.{eq_line}{foot}"), pnl_kb(u, "total")
+    if ref_l and ref_l != "all":
+        matched = [r for r in rows
+                   if r["key"].lower() == ref_l or r["ca"].lower() == ref_l
+                   or r["sym"].lower() == ref_l]
+        if not matched:
+            return ("No open position matches that CA/symbol. "
+                    "/positions lists open positions; /pnl = all + total, "
+                    "/pnl total = total only."), MAIN_KB
+        u.setdefault("pending_cards", []).extend(pos_card(r) for r in matched)
+        u["pnl_last_ref"] = ref
+        lines = [f"📸 ${r['sym']} [{CHAINS[r['chain']]['name']}] "
+                 f"{fmt_pnl(r['pnl'], r['pct'], display)} unrealized — "
+                 f"still open" for r in matched]
+        return "\n".join(lines) + foot, pnl_kb(u, ref)
+    if not rows:
+        u.setdefault("pending_cards", []).append(total_card)
+        u["pnl_last_ref"] = "total"
+        eq_line = (f"Equity ${equity(u):,.2f} · realized "
+                   f"${u.get('realized', 0.0):+,.2f}\n") if show_amount else ""
+        return ("📸 No open positions — total card sent anyway.\n"
+                f"{eq_line}"
+                "Paste a CA to open one, then /pnl anytime."
+                f"{foot}"), pnl_kb(u, "total")
+    shown = rows[:8]
+    u.setdefault("pending_cards", []).extend(
+        [pos_card(r) for r in shown] + [total_card])
+    u["pnl_last_ref"] = ""
+    lines = [f"📸 PnL cards — {len(shown)} position(s) + total, "
+             f"nothing closed:"]
+    for r in shown:
+        lines.append(f"${r['sym']} [{CHAINS[r['chain']]['name']}] "
+                     f"{fmt_pnl(r['pnl'], r['pct'], display)} unrealized")
+    if len(rows) > len(shown):
+        lines.append(f"…+{len(rows) - len(shown)} more in total — "
+                     f"/pnl <CA> for a specific card.")
+    lines.append(f"Total open PnL {fmt_pnl(total_pnl, total_pct, display)}"
+                 + (f" · equity ${equity(u):,.2f}" if show_amount else ""))
+    return "\n".join(lines) + foot, pnl_kb(u)
+
+
+def pnl_settings_cmd(u, args):
+    """/pnl amount · /pnl pct · /pnl x — single choice, only that figure
+    shows. Legacy /pnl amount on|off and /pnl mode pct|x still map onto
+    it. A change persists and regenerates the last requested card(s)."""
+    sub = args[0].lower()
+    val = args[1].lower() if len(args) > 1 else ""
+    aliases = {"amount": "amount", "amt": "amount", "$": "amount",
+               "pct": "pct", "%": "pct", "percent": "pct",
+               "percentage": "pct", "x": "x", "×": "x",
+               "multiple": "x", "mult": "x", "times": "x"}
+    display = None
+    if sub in aliases and not val:
+        display = aliases[sub]
+    elif sub == "amount":  # legacy on/off
+        if val in ("on", "show", "yes", "true"):
+            display = "amount"
+        elif val in ("off", "hide", "no", "false"):
+            display = pnl_prefs(u)[1]
+    elif sub in ("mode", "display", "show", "toggle"):
+        if val in aliases:
+            display = aliases[val]
+        elif not val:  # cycle amount -> pct -> x -> amount
+            cur = pnl_display(u)
+            display = PNL_DISPLAYS[(PNL_DISPLAYS.index(cur) + 1) % 3]
+    if display is None:
+        return pnl_settings_text(u), pnl_kb(u, u.get("pnl_last_ref") or None)
+    set_pnl_display(u, display)
+    text, keyboard = queue_pnl_cards(u, u.get("pnl_last_ref") or None)
+    return pnl_settings_text(u) + "\n\n" + text, keyboard
+
+
 def leaderboard_text(state, chat_id):
     rows = []
     for cid in list(state.keys()):
@@ -931,9 +1462,12 @@ def presets_text(u):
 def apply_preset(u, name):
     p = PRESETS[name]
     u["amount"] = p["amount"]
+    keep = {k: u["settings"][k] for k in ("pnl_display", "pnl_show_amount", "pnl_mode")
+            if k in u.get("settings", {})}
     u["settings"] = {k: p[k] for k in
                      ("tp1_mult", "tp1_pct", "tp2_mult", "tp2_pct", "sl_mult")}
     u["settings"]["preset"] = name
+    u["settings"].update(keep)  # PnL-card display choice survives preset changes
     return f"⚙️ Optional preset applied: {p['label']}"
 
 
@@ -1171,13 +1705,15 @@ def positions_view(u):
                      f"  {pos['ca']}")
         rows.append([(f"🔴 ${pos['sym']} 25%", f"sell:25:{key}"),
                      ("50%", f"sell:50:{key}"),
-                     ("100%", f"sell:100:{key}")])
-    rows.append([("🔄 Refresh", "m:positions"), ("⬅️ Menu", "m:menu")])
+                     ("100%", f"sell:100:{key}"),
+                     ("📸 PnL", f"pnl:{key}")])
+    rows.append([("📸 PnL cards (all + total)", "m:pnl"),
+                 ("🔄 Refresh", "m:positions"), ("⬅️ Menu", "m:menu")])
     return "📊 Positions\n" + "\n".join(lines), kb(rows)
 
 
-HELP = ("✦ BX Demo Trader — multi-chain memecoin trading.\n"
-        "⛓️ Solana · Ethereum · Base · BSC · Arbitrum\n\n"
+HELP = ("✦ BX Trader — multi-chain memecoin trading.\n"
+        "⛓️ Solana · Ethereum · Base · BSC · Arbitrum · TON\n\n"
         "Paste any CA (Solana or 0x…) → chain auto-detects, token card + "
         "Buy buttons.\n"
         "/profile — rank, win rate, streak, PnL\n"
@@ -1192,12 +1728,17 @@ HELP = ("✦ BX Demo Trader — multi-chain memecoin trading.\n"
         "/setbalance 100 — set exact balance · /setamount 5\n"
         "/buy <CA> [usd] — demo buy (force chain: /buy base <CA> 10)\n"
         "/positions — open positions + PnL + Sell buttons\n"
+        "/pnl — PnL card per open position + total (nothing closed)\n"
+        "/pnl total · /pnl <CA|SYM> — total-only / one position card\n"
+        "/pnl amount · /pnl pct · /pnl x — card shows ONE figure "
+        "(select buttons under the card too; card regenerates)\n"
         "/sell <CA> [pct] — sell pct% (default 100)\n"
-        "/journal — last trades · /export — trade history CSV\n"
+        "/journal — journal card (trades/win rate/PnL/streak) · "
+        "/export — trade history CSV\n"
         "/reset — wipe demo\n\n"
         "Standard auto-sell ladder: 50% @ 2x · 25% @ 5x · SL −50%. "
         "Presets are optional.\n"
-        "Fees simulated per chain. No keys, no real funds.")
+        "Fees simulated per chain.")
 
 
 def handle(state, chat_id, text, name=None, user_id=None, username=None):
@@ -1287,6 +1828,13 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         return do_buy(u, args[0], amt, chain=chain)
     if cmd == "/positions":
         return positions_view(u)
+    if cmd == "/pnl":
+        if args and args[0].lower() in ("amount", "amt", "pct", "%",
+                                         "percent", "percentage", "x",
+                                         "multiple", "mode", "display",
+                                         "show", "settings", "toggle"):
+            return pnl_settings_cmd(u, args)
+        return queue_pnl_cards(u, args[0] if args else None)
     if cmd == "/sell":
         if not args:
             return positions_view(u)
@@ -1296,7 +1844,7 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
             return "Usage: /sell <CA> [pct]", MAIN_KB
         return do_sell_cmd(u, args[0], pct)
     if cmd == "/journal":
-        return "🧾 Journal\n" + ("\n".join(u["journal"][:10]) or "No trades yet."), MAIN_KB
+        return journal_view(u)
     if cmd == "/profile":
         queue_profile_card(state, chat_id, u)
         return profile_text(state, chat_id, u), MAIN_KB
@@ -1402,8 +1950,12 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         keep = {k: u.get(k) for k in
                 ("name", "user_id", "username", "first_seen", "last_seen",
                  "messages", "referrals")}
+        pnl_keep = {k: u["settings"][k]
+                    for k in ("pnl_display", "pnl_show_amount", "pnl_mode")
+                    if k in u.get("settings", {})}
         state[str(chat_id)] = fresh_user()
         state[str(chat_id)].update(keep)
+        state[str(chat_id)]["settings"].update(pnl_keep)
         return "Demo reset to $100.", MAIN_KB
     feat = handle_feature(state, chat_id, cmd, args, text)
     if feat:
@@ -1419,12 +1971,27 @@ def do_sell_cmd(u, ref, pct):
         return "No position in that CA.", MAIN_KB
     pos = u["positions"][key]
     sym, chain = pos["sym"], pos["chain"]
-    p = best_pair(pos["ca"], chain=chain)
-    price = float(p["priceUsd"]) if p else pos["price"]
+    # Live price is retried in http_json; if the feed is still down,
+    # sell at the last known price (same fallback as positions/PnL)
+    # instead of failing the sell with a raw connection error.
+    stale = False
+    try:
+        p = best_pair(pos["ca"], chain=chain)
+    except Exception as e:
+        print("sell price fetch failed, using last known:", e, flush=True)
+        p, stale = None, True
+    price = float(p["priceUsd"]) if p else pos.get("price", pos["avg"])
     liq = ((p.get("liquidity") or {}).get("usd") or 0) if p else 0
     pnl = do_sell(u, key, pos["qty"] * pct / 100, price, liq, "SELL")
+    note = ("\n⚠️ Live price unreachable — sold at last known price."
+            if stale else "")
+    card = u.get("pending_card") or {}
+    if card.get("closed") and len(card.get("sell_tags") or []) > 1:
+        note += (f"\n🏁 Closed — total PnL incl. "
+                 f"{' + '.join(card['sell_tags'])} "
+                 f"(this sell ${card.get('slice_pnl', 0):+,.2f}).")
     return (f"🔴 Sold {pct:.0f}% of ${sym} [{CHAINS[chain]['name']}] — "
-            f"PnL ${pnl:+,.2f}\nCash ${u['cash']:,.2f}"), MAIN_KB
+            f"PnL ${pnl:+,.2f}\nCash ${u['cash']:,.2f}{note}"), MAIN_KB
 
 
 def handle_callback(state, chat_id, data, user_id=None, username=None):
@@ -1441,6 +2008,24 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
         return balance_text(u), MAIN_KB
     if data == "m:positions":
         return positions_view(u)
+    if data.startswith("pnld:") or data.startswith("pnltgl:"):
+        if data.startswith("pnld:"):
+            kind, _, ref = data[5:].partition(":")
+            display = {"a": "amount", "p": "pct", "x": "x"}.get(kind)
+        else:  # legacy toggle buttons already in chats
+            kind, _, ref = data[7:].partition(":")
+            display = "amount" if kind == "amt" else \
+                ("x" if pnl_display(u) == "pct" else "pct")
+        if display:
+            set_pnl_display(u, display)
+        text, keyboard = queue_pnl_cards(u, ref or None)
+        return pnl_settings_text(u) + "\n\n" + text, keyboard
+    if data == "pnlregen" or data.startswith("pnlregen:"):
+        return queue_pnl_cards(u, data[9:] or None)
+    if data == "m:pnl":
+        return queue_pnl_cards(u)
+    if data.startswith("pnl:"):
+        return queue_pnl_cards(u, data[4:])
     if data == "m:amount":
         return "🎯 Pick amount per trade:", AMOUNT_KB
     if data in ("m:adjustbal", "m:setbal"):  # m:setbal = old menu button
@@ -1449,7 +2034,7 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
         return ("🏦 Set exact demo balance (replaces cash):\n"
                 "To add instead: /addbalance 25"), SETBAL_KB
     if data == "m:journal":
-        return "🧾 Journal\n" + ("\n".join(u["journal"][:10]) or "No trades yet."), MAIN_KB
+        return journal_view(u)
     if data == "m:profile":
         queue_profile_card(state, chat_id, u)
         return profile_text(state, chat_id, u), MAIN_KB
@@ -1551,7 +2136,7 @@ def auto_sell_loop(state):
                         pnl = do_sell(u, key, pos["qty"], price, liq, "SL")
                         msgs.append(f"🛑 SL hit: ${sym} "
                                     f"[{CHAINS[pos['chain']]['name']}] stopped "
-                                    f"out at {mult:.2f}x, PnL ${pnl:+,.2f}. "
+                                    f"out at {mult:.2f}x, total PnL ${pnl:+,.2f}. "
                                     f"Cash ${u['cash']:,.2f}")
                     else:
                         if (not pos["tp1"] and mult >= s["tp1_mult"]
@@ -1663,7 +2248,7 @@ def auto_sell_loop(state):
 # ---------- 40-feature sophistication layer (demo) ----------
 # Honest scope: live DexScreener/GoPlus/RugCheck where reachable; social/
 # cluster/insider/news/airdrop are labelled approximations/stubs, never
-# presented as verified on-chain/social truth. Paper only throughout.
+# presented as verified on-chain/social truth.
 
 import hashlib as _hashlib
 import math as _math
@@ -1868,7 +2453,7 @@ def sparkline_png(sym, points, title="CHART"):
     for x, y in xy:
         d.ellipse([x - 7, y - 7, x + 7, y + 7], fill=(255, 205, 60))
     chg = (pts[-1] / pts[0] - 1) * 100 if pts[0] else 0
-    d.text((52, H - 72), f"{chg:+.1f}% over window · BX Demo Trader (paper)",
+    d.text((52, H - 72), f"{chg:+.1f}% over window · BX Trader",
            font=_font(30), fill=accent)
     buf = io.BytesIO(); img.save(buf, format="PNG")
     return buf.getvalue()
@@ -1976,7 +2561,7 @@ FEATURE_COMMANDS = [
     {"command": "features", "description": "All 40 features + commands"},
 ]
 
-FEATURES_TEXT = """✦ BX Demo Trader — 40-feature map
+FEATURES_TEXT = """✦ BX Trader — 40-feature map
 1 /trending scanner · 2 /rug score · 3 /copy demo · 4 /trail /breakeven
 5 /watch /alert · 6 /equity chart · 7 /leaderboard /badges
 8 /referral /call /scorecard (group-ready) · 9 /lore · 10 /export /report
@@ -1990,7 +2575,7 @@ FEATURES_TEXT = """✦ BX Demo Trader — 40-feature map
 32 /insider approx · 33 /honeypot tax · 34 /chart sparkline
 35 /news stub · 36 /airdrop stub · 37 /rebalance · 38 /wick protection
 39 /voice text commands · 40 /profile + PnL cards (auto-tier)
-Approx/stub = labelled estimate, not verified truth. Paper only."""
+Approx/stub = labelled estimate, not verified truth."""
 
 
 def handle_feature(state, chat_id, cmd, args, raw_text):
@@ -2384,10 +2969,148 @@ COMMANDS = [
     {"command": "setamount", "description": "Set $ per trade"},
     {"command": "buy", "description": "Demo buy: /buy <CA> [usd]"},
     {"command": "positions", "description": "Open positions + sell buttons"},
+    {"command": "pnl", "description": "PnL cards: open positions + total"},
     {"command": "sell", "description": "Sell: /sell <CA> [pct]"},
-    {"command": "journal", "description": "Last trades"},
+    {"command": "journal", "description": "Trade journal card"},
     {"command": "reset", "description": "Wipe demo to $100"},
 ] + FEATURE_COMMANDS
+
+
+
+def process_update(state, upd):
+    """Handle one Telegram update (shared by polling + webhook modes)."""
+    cb = upd.get("callback_query")
+    if cb:
+        chat = (cb.get("message") or {}).get("chat", {}).get("id")
+        mid = (cb.get("message") or {}).get("message_id")
+        if not chat:
+            return
+        answer_cb(cb["id"])
+        frm = cb.get("from") or {}
+        with _lock:
+            u = user(state, chat)
+            if frm.get("first_name"):
+                u["name"] = frm["first_name"][:32]
+            try:
+                text, keyboard = handle_callback(
+                    state, chat, cb.get("data", ""),
+                    user_id=frm.get("id"), username=frm.get("username"))
+            except Exception as e:
+                print("callback error:", e, flush=True)
+                text, keyboard = ("\u26a0\ufe0f Connection hiccup \u2014 "
+                                  "tap again in a few seconds."), MAIN_KB
+            save_state(state)
+        if text:
+            try:
+                edit(chat, mid, text, keyboard)
+            except Exception as e:
+                print("reply edit failed:", e, flush=True)
+        with _lock:
+            flush_card(chat, user(state, chat))
+            save_state(state)
+        return
+    msg = upd.get("message") or {}
+    text_in, chat = msg.get("text"), (msg.get("chat") or {}).get("id")
+    if msg.get("voice") and chat:
+        send(chat, "\U0001f399\ufe0f Voice note received. In-bot transcription "
+             "isn't wired yet \u2014 type it as /voice buy $5 of <CA> "
+             "or plain text 'buy $5 of <CA>'.", MAIN_KB)
+        return
+    if not text_in or not chat:
+        return
+    frm = msg.get("from") or {}
+    with _lock:
+        try:
+            text, keyboard = handle(
+                state, chat, text_in, name=frm.get("first_name"),
+                user_id=frm.get("id"), username=frm.get("username"))
+        except Exception as e:
+            print("handle error:", e, flush=True)
+            text, keyboard = ("\u26a0\ufe0f Connection hiccup \u2014 "
+                              "try again in a few seconds."), MAIN_KB
+        save_state(state)
+    if text and text.startswith("\x00EXPORT"):
+        fname, _, payload = text[len("\x00EXPORT"):].partition("\x00")
+        fname = fname.lstrip(":") or "bx-trade-history.csv"
+        try:
+            send_document(chat, fname, payload, "\U0001f9fe BX Trader \u2014 export")
+        except Exception as e:
+            print("export send failed:", e, flush=True)
+            send(chat, "\u26a0\ufe0f Export hit a connection hiccup \u2014 "
+                 "try /export again.", MAIN_KB)
+    elif text:
+        try:
+            send(chat, text, keyboard)
+        except Exception as e:
+            print("reply send failed:", e, flush=True)
+    with _lock:
+        flush_card(chat, user(state, chat))
+        save_state(state)
+
+
+def run_webhook(state):
+    """Free-host mode (Render web service): Telegram POSTs updates to
+    /telegram, which wakes a spun-down free instance. GET / is health.
+    Requires WEBHOOK_SECRET (checked against Telegram's secret header)
+    and PUBLIC_URL or RENDER_EXTERNAL_URL to register the webhook.
+    Note: free hosts sleep when idle, so auto-sell checks only run
+    while awake; state file is ephemeral on free tiers."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    secret = os.environ.get("WEBHOOK_SECRET", "").strip()
+    public = (os.environ.get("PUBLIC_URL") or
+              os.environ.get("RENDER_EXTERNAL_URL", "")).strip().rstrip("/")
+    if public:
+        payload = {"url": public + "/telegram",
+                   "allowed_updates": ["message", "callback_query"]}
+        if secret:
+            payload["secret_token"] = secret
+        try:
+            http_json(f"{API}/setWebhook", payload, attempts=2)
+            print("webhook registered:", public + "/telegram", flush=True)
+        except Exception as e:
+            print("setWebhook failed:", e, flush=True)
+    threading.Thread(target=auto_sell_loop, args=(state,), daemon=True).start()
+
+    class Handler(BaseHTTPRequestHandler):
+        def _reply(self, code, body=b"ok"):
+            self.send_response(code)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            self._reply(200, b"BX Trader ok")
+
+        def do_POST(self):
+            if self.path.split("?")[0] != "/telegram":
+                return self._reply(404, b"not found")
+            if secret and self.headers.get(
+                    "X-Telegram-Bot-Api-Secret-Token") != secret:
+                return self._reply(403, b"forbidden")
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                upd = json.loads(self.rfile.read(n) or b"{}")
+            except Exception:
+                return self._reply(400, b"bad json")
+            # Reply fast; process in background so Telegram doesn't retry
+            # while a cold instance handles DexScreener calls.
+            threading.Thread(target=self._process, args=(upd,),
+                             daemon=True).start()
+            self._reply(200)
+
+        def _process(self, upd):
+            try:
+                process_update(state, upd)
+            except Exception as e:
+                print("webhook update error:", e, flush=True)
+
+        def log_message(self, *a):
+            pass
+
+    port = int(os.environ.get("PORT", "10000"))
+    print(f"BX Trader webhook mode on :{port}", flush=True)
+    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
 
 
 def main():
@@ -2398,80 +3121,47 @@ def main():
     state = load_state()
     try:
         me = http_json(f"{API}/getMe")["result"]
-        print(f"BX Demo Trader live as @{me.get('username')} "
-              f"(multi-chain paper only)", flush=True)
-        http_json(f"{API}/setMyCommands", {"commands": COMMANDS})
-        http_json(f"{API}/setMyDescription", {"description": "Multi-chain memecoin trading for everyone: Solana, Ethereum, Base, BSC, Arbitrum. Paste a CA to trade. Standard auto-sell: 50% @ 2x, 25% @ 5x, SL -50%."})
-        http_json(f"{API}/setMyShortDescription", {"short_description": "Multi-chain memecoin trading."})
-        http_json(f"{API}/setMyName", {"name": "BX Demo Trader — Multi-Chain Trading"})
+        print(f"BX Trader live as @{me.get('username')} "
+              f"(multi-chain)", flush=True)
     except Exception as e:
         print("startup check failed:", e, flush=True)
+    # Profile setters are rate-limited hard (setMyName 429 retry_after can
+    # be ~a day) — only call one when the live value actually differs,
+    # and isolate failures so one 429 can't block the rest.
+    profile = [
+        ("getMyName", "name", "setMyName",
+         {"name": "BX Trader — Multi-Chain Trading"}),
+        ("getMyDescription", "description", "setMyDescription",
+         {"description": "Multi-chain memecoin trading for everyone: "
+          "Solana, Ethereum, Base, BSC, Arbitrum, TON. Paste a CA to "
+          "trade. Standard auto-sell: 50% @ 2x, 25% @ 5x, SL -50%."}),
+        ("getMyShortDescription", "short_description",
+         "setMyShortDescription",
+         {"short_description": "Multi-chain memecoin trading."}),
+    ]
+    for getter, field, setter, payload in profile:
+        try:
+            live = http_json(f"{API}/{getter}", attempts=1)["result"].get(field)
+            if live != payload[field]:
+                http_json(f"{API}/{setter}", payload, attempts=1)
+                print(f"{setter}: updated", flush=True)
+        except Exception as e:
+            print(f"{setter} deferred:", e, flush=True)
+    try:
+        http_json(f"{API}/setMyCommands", {"commands": COMMANDS})
+    except Exception as e:
+        print("setMyCommands deferred:", e, flush=True)
+    if os.environ.get("BX_MODE") == "webhook" or os.environ.get("PORT"):
+        run_webhook(state)
+        return
     threading.Thread(target=auto_sell_loop, args=(state,), daemon=True).start()
     offset = 0
     while True:
         try:
-            d = http_json(f"{API}/getUpdates?timeout=30&offset={offset}", timeout=40)
+            d = http_json(f"{API}/getUpdates?timeout=30&offset={offset}", timeout=40, attempts=2)
             for upd in d.get("result", []):
                 offset = upd["update_id"] + 1
-                cb = upd.get("callback_query")
-                if cb:
-                    chat = (cb.get("message") or {}).get("chat", {}).get("id")
-                    mid = (cb.get("message") or {}).get("message_id")
-                    if not chat:
-                        continue
-                    answer_cb(cb["id"])
-                    frm = cb.get("from") or {}
-                    with _lock:
-                        u = user(state, chat)
-                        if frm.get("first_name"):
-                            u["name"] = frm["first_name"][:32]
-                        try:
-                            text, keyboard = handle_callback(
-                                state, chat, cb.get("data", ""),
-                                user_id=frm.get("id"),
-                                username=frm.get("username"))
-                        except Exception as e:
-                            text, keyboard = f"Error: {e}", MAIN_KB
-                        save_state(state)
-                    if text:
-                        edit(chat, mid, text, keyboard)
-                    with _lock:
-                        flush_card(chat, user(state, chat))
-                        save_state(state)
-                    continue
-                msg = upd.get("message") or {}
-                text_in, chat = msg.get("text"), (msg.get("chat") or {}).get("id")
-                if msg.get("voice") and chat:
-                    send(chat, "🎙️ Voice note received. In-bot transcription "
-                         "isn't wired yet — type it as /voice buy $5 of <CA> "
-                         "or plain text 'buy $5 of <CA>'.", MAIN_KB)
-                    continue
-                if not text_in or not chat:
-                    continue
-                frm = msg.get("from") or {}
-                with _lock:
-                    try:
-                        text, keyboard = handle(
-                            state, chat, text_in,
-                            name=frm.get("first_name"),
-                            user_id=frm.get("id"),
-                            username=frm.get("username"))
-                    except Exception as e:
-                        text, keyboard = f"Error: {e}", MAIN_KB
-                    save_state(state)
-                if text and text.startswith("\x00EXPORT"):
-                    fname, _, payload = text[len("\x00EXPORT"):].partition("\x00")
-                    fname = fname.lstrip(":") or "bx-trade-history.csv"
-                    try:
-                        send_document(chat, fname, payload,
-                                      "🧾 BX Demo Trader — export")
-                    except Exception as e:
-                        send(chat, f"Export failed: {e}", MAIN_KB)
-                elif text:
-                    send(chat, text, keyboard)
-                with _lock:
-                    flush_card(chat, user(state, chat))
-                    save_state(state)
+                process_update(state, upd)
         except KeyboardInterrupt:
             break
         except Exception as e:
@@ -2514,7 +3204,7 @@ def selftest():
     check("/start help lists chains", "Arbitrum" in t and k == MAIN_KB)
     t, k = handle(state, chat, "/chains")
     check("/chains fees per chain",
-          all(n in t for n in ("Solana", "Ethereum", "Base", "BSC", "Arbitrum")))
+          all(n in t for n in ("Solana", "Ethereum", "Base", "BSC", "Arbitrum", "TON")))
     t, k = handle(state, chat, "/setbalance 100")
     check("/setbalance", "$100" in t)
     t, k = handle_callback(state, chat, "m:adjustbal")
@@ -2570,6 +3260,129 @@ def selftest():
           "[Ethereum]" in t and "[Solana]" in t
           and any(b["callback_data"] == f"sell:100:{eth_key}"
                   for row in k["inline_keyboard"] for b in row))
+    # --- /pnl: on-demand cards for OPEN positions, nothing closes
+    price["v"] = 0.0025
+    _qty_before = {k: v["qty"] for k, v in u["positions"].items()}
+    _cash_before, _real_before = u["cash"], u["realized"]
+    t, k = handle(state, chat, "/pnl")
+    _cards = u.get("pending_cards", [])
+    check("/pnl queues per-position + total cards",
+          len(_cards) == 3 and _cards[-1]["kind"] == "pnl_total"
+          and all(c.get("open") for c in _cards[:2])
+          and "nothing closed" in t)
+    check("/pnl unrealized maths + 2x tier",
+          all(c["pct"] > 100 and card_template(c["pct"]) == "2x"
+              for c in _cards[:2])
+          and abs(_cards[-1]["pnl"]
+                  - sum(c["pnl"] for c in _cards[:2])) < 1e-9)
+    check("/pnl does not close or move cash/realized",
+          {k2: v["qty"] for k2, v in u["positions"].items()} == _qty_before
+          and u["cash"] == _cash_before and u["realized"] == _real_before)
+    global send_photo
+    _sent = []
+    _orig_send_photo = send_photo
+    send_photo = lambda cid, png, caption="": _sent.append((png, caption))
+    flush_card(chat, u)
+    send_photo = _orig_send_photo
+    check("/pnl flush sends 3 PNG cards, queue drained",
+          len(_sent) == 3
+          and all(png[:8] == b"\x89PNG\r\n\x1a\n" for png, _ in _sent)
+          and "still open" in _sent[0][1] and "still open" in _sent[-1][1]
+          and not u.get("pending_cards"))
+    t, k = handle(state, chat, "/pnl total")
+    check("/pnl total queues total only",
+          len(u.get("pending_cards", [])) == 1
+          and u["pending_cards"][0]["kind"] == "pnl_total")
+    u.pop("pending_cards", None)
+    t, k = handle(state, chat, f"/pnl {SOL}")
+    check("/pnl <CA> queues that position only",
+          len(u.get("pending_cards", [])) == 1
+          and u["pending_cards"][0]["chain"] == "solana")
+    u.pop("pending_cards", None)
+    t, k = handle_callback(state, chat, f"pnl:{eth_key}")
+    check("pnl: button queues open card",
+          len(u.get("pending_cards", [])) == 1
+          and u["pending_cards"][0]["chain"] == "ethereum")
+    u.pop("pending_cards", None)
+    t, k = handle(state, chat, "/pnl NOTACOIN")
+    check("/pnl unknown ref queues nothing",
+          "No open position" in t and not u.get("pending_cards"))
+    check("/pnl in command menu + help",
+          any(c["command"] == "pnl" for c in COMMANDS) and "/pnl" in HELP)
+    # --- PnL-card display: SINGLE choice Amount OR % OR X, only one shows
+    check("fmt_growth pct/x incl. loss + big multiple",
+          fmt_growth(150, "pct") == "+150.0%"
+          and fmt_growth(150, "x") == "2.50x"
+          and fmt_growth(-50, "x") == "0.50x"
+          and fmt_growth(1320, "x") == "14.2x"
+          and fmt_pnl(5.77, 77, "amount") == "$+5.77"
+          and fmt_pnl(5.77, 77, "x") == "1.77x")
+    check("legacy amount+x state migrates to X only",
+          pnl_display({"settings": {"pnl_show_amount": True,
+                                    "pnl_mode": "x"}}) == "x")
+    t, k = handle(state, chat, "/pnl")
+    _btns = [b for row in k["inline_keyboard"] for b in row]
+    check("/pnl reply has Amount/%/X select + regenerate buttons",
+          [b["callback_data"] for b in _btns[:3]]
+          == ["pnld:a", "pnld:p", "pnld:x"]
+          and "✅" in _btns[1]["text"]  # default % selected
+          and any(b["callback_data"] == "pnlregen" for b in _btns)
+          and "+150.0%" in t and "$+" not in t and "2.50x" not in t)
+    u.pop("pending_cards", None)
+    t, k = handle_callback(state, chat, "pnld:x")
+    check("select X persists + regenerates, only X in text",
+          u["settings"]["pnl_display"] == "x"
+          and len(u.get("pending_cards", [])) == 3
+          and "2.50x" in t and "%" not in t.split("Showing:")[0]
+          and "$+" not in t and "equity $" not in t)
+    _sent = []
+    send_photo = lambda cid, png, caption="": _sent.append((png, caption))
+    flush_card(chat, u)
+    send_photo = _orig_send_photo
+    check("X selected: captions show multiple only, no %, no $ amount",
+          len(_sent) == 3 and "2.50x" in _sent[0][1]
+          and "%" not in _sent[0][1] and "$+" not in _sent[0][1])
+    t, k = handle_callback(state, chat, "pnld:a")
+    check("select Amount persists + regenerates, only $ in text",
+          u["settings"]["pnl_display"] == "amount"
+          and len(u.get("pending_cards", [])) == 3
+          and "$+" in t and "+150.0%" not in t and "2.50x" not in t)
+    _sent = []
+    send_photo = lambda cid, png, caption="": _sent.append((png, caption))
+    flush_card(chat, u)
+    send_photo = _orig_send_photo
+    check("Amount selected: captions show $ only, no %, no x",
+          "$+" in _sent[0][1] and "%" not in _sent[0][1]
+          and "2.50x" not in _sent[0][1])
+    check("card PNG differs per single-choice display",
+          len({pnl_card_png("TEST", "solana", 15, 150, 0.001, 0.0025, 60,
+                            mode=m)
+               for m in ("amount", "pct", "x")}) == 3)
+    t, k = handle(state, chat, "/pnl pct")
+    check("/pnl pct text select + regenerates last cards",
+          u["settings"]["pnl_display"] == "pct"
+          and len(u.get("pending_cards", [])) == 3
+          and "+150.0%" in t and "$+" not in t)
+    u.pop("pending_cards", None)
+    t, k = handle(state, chat, "/pnl mode x")
+    check("/pnl mode x legacy text select",
+          u["settings"]["pnl_display"] == "x"
+          and len(u.get("pending_cards", [])) == 3)
+    u.pop("pending_cards", None)
+    t, k = handle_callback(state, chat, "pnlregen:total")
+    check("regenerate button re-queues total card only",
+          len(u.get("pending_cards", [])) == 1
+          and u["pending_cards"][0]["kind"] == "pnl_total")
+    u.pop("pending_cards", None)
+    _roundtrip = json.loads(json.dumps(u))
+    check("display choice survives state JSON round-trip (persisted)",
+          _roundtrip["settings"]["pnl_display"] == "x")
+    _u2 = fresh_user()
+    set_pnl_display(_u2, "x")
+    apply_preset(_u2, "degen")
+    check("preset change preserves PnL-card display choice",
+          _u2["settings"]["pnl_display"] == "x")
+    price["v"] = 0.001
     # TP1 at 2x via engine maths (same path auto-sell loop uses)
     price["v"] = 0.0021
     pos = u["positions"][sol_key]
@@ -2584,8 +3397,34 @@ def selftest():
     t, k = handle(state, chat, "/balance")
     check("/balance equity line", "Equity $" in t)
     t, k = handle(state, chat, "/journal")
-    check("/journal has BUY/TP1/SELL + chain tags",
-          all(s in t for s in ("BUY", "TP1", "SELL", "[Ethereum]")))
+    _jcard = u.get("pending_card", {})
+    check("/journal summary text + graphic card queued",
+          "win rate" in t and "streak" in t and "realized PnL" in t
+          and _jcard.get("kind") == "journal"
+          and _jcard["summary"]["trades"] >= 4
+          and any(r["side"] == "TP1" for r in _jcard["summary"]["recent"]))
+    check("journal closed row = total PnL, not red final slice",
+          any(r.get("total") and r["tone"] == "win"
+              for r in _jcard["summary"]["recent"]))
+    _jpng = journal_card_png(_jcard["summary"])
+    _jempty = journal_card_png(journal_summary(fresh_user()))
+    check("journal card PNG renders (trades + empty state)",
+          _jpng[:8] == b"\x89PNG\r\n\x1a\n" and len(_jpng) > 5000
+          and _jempty[:8] == b"\x89PNG\r\n\x1a\n")
+    _jsent = []
+    _orig_sp2 = send_photo
+    send_photo = lambda cid, png, cap="": _jsent.append((png, cap))
+    try:
+        flush_card(chat, u)
+    finally:
+        send_photo = _orig_sp2
+    check("/journal flush sends card photo + caption",
+          len(_jsent) == 1 and _jsent[0][0][:4] == b"\x89PNG"
+          and "Trade journal" in _jsent[0][1])
+    t, k = handle_callback(state, chat, "m:journal")
+    check("Journal button queues graphic card too",
+          u.get("pending_card", {}).get("kind") == "journal")
+    u.pop("pending_card", None)
     # Legacy state migration
     legacy = {"1": {"cash": 50, "start": 50, "amount": 5,
                     "positions": {SOL: {"sym": "OLD", "qty": 1, "orig": 1,
@@ -2719,11 +3558,138 @@ def selftest():
     t, k = handle(state, chat, "/reset")
     check("/reset", state[str(chat)]["cash"] == 100
           and not state[str(chat)]["positions"])
-    longest = max(len(b["callback_data"])
-                  for key in (pos_key("ethereum", EVM), sol_key)
+    longest = max(len(b["callback_data"].encode())
+                  for key in (pos_key("ethereum", EVM), sol_key,
+                              pos_key("ton", "EQ" + "A" * 46))
                   for row in buy_kb(key)["inline_keyboard"]
-                  + sell_kb(key)["inline_keyboard"] for b in row)
+                  + sell_kb(key)["inline_keyboard"]
+                  + pnl_kb(u, key)["inline_keyboard"]
+                  + [[{"callback_data": f"pnl:{key}"}]] for b in row)
     check(f"callback_data <=64 bytes (max {longest})", longest <= 64)
+
+    # --- transient connection drops: retry + graceful sell/profile
+    _calls = {"n": 0}
+    _real_urlopen, _real_sleep = urllib.request.urlopen, time.sleep
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b'{"ok": true}'
+
+    def _flaky(req, timeout=None):
+        _calls["n"] += 1
+        if _calls["n"] < 3:
+            raise http.client.RemoteDisconnected(
+                "Remote end closed connection without response")
+        return _Resp()
+
+    urllib.request.urlopen, time.sleep = _flaky, lambda s: None
+    try:
+        _ok = http_json("https://example.invalid/x") == {"ok": True}
+    finally:
+        urllib.request.urlopen, time.sleep = _real_urlopen, _real_sleep
+    check("http_json retries remote-closed then succeeds",
+          _ok and _calls["n"] == 3)
+
+    def _bad_request(req, timeout=None):
+        _calls["n"] += 1
+        raise urllib.error.HTTPError(req.full_url, 400, "Bad Request",
+                                     None, None)
+
+    _calls["n"] = 0
+    urllib.request.urlopen, time.sleep = _bad_request, lambda s: None
+    try:
+        http_json("https://example.invalid/x")
+        _raised = False
+    except urllib.error.HTTPError:
+        _raised = True
+    finally:
+        urllib.request.urlopen, time.sleep = _real_urlopen, _real_sleep
+    check("http_json does not retry HTTP 400",
+          _raised and _calls["n"] == 1)
+    # Sell open position while price feed is down: last-known fallback
+    u = state[str(chat)]  # /reset replaced the user dict
+    t, k = handle(state, chat, f"/buy {SOL} 10")
+    _qty_before = u["positions"][sol_key]["qty"]
+
+    def _feed_down(ca, chain=None):
+        raise http.client.RemoteDisconnected(
+            "Remote end closed connection without response")
+
+    best_pair = _feed_down
+    try:
+        t, k = handle_callback(state, chat, f"sell:50:{sol_key}")
+        _sell_ok = ("Sold 50%" in t and "last known price" in t
+                    and abs(u["positions"][sol_key]["qty"]
+                            - _qty_before / 2) < 1e-6)
+        t2, k2 = handle(state, chat, "/profile", name="Trader")
+        _profile_ok = "Win rate" in t2
+    finally:
+        best_pair = fake_pair
+    check("sell 50% open position survives feed drop (last known price)",
+          _sell_ok)
+    check("/profile works while price feed is down", _profile_ok)
+
+    # --- closed trade PnL totals previous partial sells (TP etc.)
+    _st2, _chat2 = {}, 4242
+    price["v"] = 0.001
+    handle(_st2, _chat2, f"/buy {SOL} 10")
+    _u2 = _st2[str(_chat2)]
+    _pos2 = _u2["positions"][sol_key]
+    price["v"] = 0.0021
+    _tp1 = do_sell(_u2, sol_key, _pos2["orig"] * 0.5, price["v"],
+                   50000, "TP1")
+    check("TP1 partial card is slice PnL, not closed",
+          abs(_u2["pending_card"]["pnl"] - _tp1) < 1e-9
+          and not _u2["pending_card"]["closed"])
+    price["v"] = 0.0015
+    t, k = handle_callback(_st2, _chat2, f"sell:100:{sol_key}")
+    _hist_pnl = sum(h["pnl"] for h in _u2["history"]
+                    if h["side"] != "BUY")
+    _card2 = _u2["pending_card"]
+    check("closed PnL = TP1 + final sell total",
+          sol_key not in _u2["positions"]
+          and abs(_card2["pnl"] - _hist_pnl) < 0.01
+          and _card2["pnl"] > _card2["slice_pnl"]
+          and "total PnL incl. TP1 + SELL" in t)
+    check("closed pct = total PnL / total cost",
+          abs(_card2["pct"] - _card2["pnl"] / 10 * 100) < 1.0
+          and _card2["sell_tags"] == ["TP1", "SELL"]
+          and _u2["history"][-1].get("total_pnl") is not None)
+    _captions = []
+    _orig_sp = send_photo
+    send_photo = lambda cid, png, cap="": _captions.append(cap)
+    try:
+        flush_card(_chat2, _u2)
+    finally:
+        send_photo = _orig_sp
+    check("closed card caption says total incl. TP1",
+          _captions and "total incl. TP1 + SELL" in _captions[0])
+    # Legacy open position (no aggregates) reconstructs from history
+    _st3 = {"7": fresh_user()}
+    _u3 = _st3["7"]
+    _u3["positions"][sol_key] = {
+        "sym": "TEST", "qty": 5000, "orig": 10000, "avg": 0.001,
+        "price": 0.0015, "chain": "solana", "ca": SOL,
+        "opened_at": time.time() - 3600, "tp1": True, "tp2": False}
+    _u3["history"] = [{"t": int(time.time()) - 1800, "side": "TP1",
+                       "sym": "TEST", "chain": "solana", "ca": SOL,
+                       "usd": 10.5, "price": 0.0021, "pnl": 5.5,
+                       "fee": 0.01}]
+    _total3 = do_sell(_u3, sol_key, 5000, 0.0015, 50000, "SELL")
+    check("legacy close totals history TP1 + final sell",
+          _total3 > 5.5
+          and abs(_u3["pending_card"]["pnl"] - _total3) < 1e-9
+          and _u3["pending_card"]["sell_tags"] == ["TP1", "SELL"])
+    check("closed win counted once on total, final slice not a loss",
+          _u2["stats"]["wins"] == 1 and _u2["stats"]["losses"] == 0
+          and _u2["stats"]["streak"] == 1
+          and _u3["stats"]["wins"] == 1 and _u3["stats"]["losses"] == 0)
 
     failed = [n for n, ok in checks if not ok]
     print(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed")

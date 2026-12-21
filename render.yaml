@@ -1,0 +1,24 @@
+# BX Trader — Render free web service (webhook mode).
+# Free plan: no card required, spins down after ~15 min idle; a Telegram
+# webhook POST wakes it (~1 min cold start). Background workers have no
+# free plan on Render, so polling mode cannot run free there.
+# Secrets are entered in the Render dashboard only — never in this file.
+services:
+  - type: web
+    name: bx-trader
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python telegram_bot.py
+    healthCheckPath: /
+    envVars:
+      - key: BX_MODE
+        value: webhook
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: BX_ADMIN_ID
+        sync: false
+      - key: WEBHOOK_SECRET
+        generateValue: true
