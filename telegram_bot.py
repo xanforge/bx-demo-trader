@@ -5,8 +5,10 @@ BX Trader — Telegram bot (Trojan-style, multi-chain).
 Multi-chain memecoin trading on every chain DexScreener indexes
 (Solana, Ethereum, Base, BSC, Arbitrum, TON, Polygon, Avalanche,
 Optimism, Sui, Tron, Near, Sei, … and any chain added later).
-Paste a CA — chain auto-detected from the address + DexScreener lookup;
-same address on several chains shows a picker (liquidity/mcap per chain).
+Paste a CA, a DexScreener / pump.fun / Birdeye / Solscan / Etherscan /
+GMGN / Axiom / Photon link, or a ticker ($BONK or BONK) — chain and
+token auto-detected; same address on several chains, or several ticker
+matches, shows a picker (liquidity/mcap per option).
 Force one with /buy base <CA>.
 State is a local JSON file per chat.
 
@@ -18,7 +20,7 @@ Commands:
   /start  /chains  /balance  /addbalance 25  /setbalance 100  /setamount 5
   /buy <CA> [usd]  /buy <chain> <CA> [usd]
   /positions  /sell <CA> [pct]  /journal  /reset
-  …or just paste any CA (EVM 0x…, Solana, TON, Sui, Tron, …) for a token card.
+  …or just paste any CA, token link, or ticker for a token card.
 
 Auto-sell ladder (checked every 15s, alerts pushed to chat):
   sell 50% at 2x, 20% at 5x, 15% at 10x, 10% at 25x,
@@ -1033,7 +1035,9 @@ def _fetch_pairs(ca):
             d = http_json(f"{DEX}/latest/dex/search?q={q}")
             out = [p for p in (d.get("pairs") or []) if p.get("priceUsd")
                    and (_addr_eq((p.get("baseToken") or {}).get("address", ""), ca)
-                        or _addr_eq(p.get("pairAddress", ""), ca))]
+                        or _addr_eq(p.get("pairAddress", ""), ca)
+                        or (p.get("pairAddress", "").lower() == ca.lower()
+                            and len(ca) >= 32))]
         except Exception:
             pass
     return out
@@ -1059,7 +1063,14 @@ def chain_candidates(ca):
 
 def best_pair(ca, chain=None):
     """Highest-liquidity DexScreener pair for CA on any chain.
-    chain=None auto-detects; chain=<chainId> forces that chain."""
+    chain=None auto-detects; chain=<chainId> forces that chain.
+    ca may also be a token link or ticker (top exact/liquid match)."""
+    _ca, _hint, _q = resolve_ref(ca)
+    if _q:
+        res = ticker_results(_q, limit=1)
+        return res[0] if res else None
+    if _ca:
+        ca, chain = _ca, chain or _hint
     cands = chain_candidates(ca)
     if chain:
         cands = [(c, p) for c, p in cands if c == chain]
@@ -1097,6 +1108,235 @@ def resolve_chain_word(word):
     if w in CHAINS or re.fullmatch(r"[a-z][a-z0-9_-]{1,29}", w):
         return w
     return None
+
+
+# ---------- Link + ticker auto-detection ----------
+# Paste a DexScreener / pump.fun / launchpad / explorer link, or a ticker,
+# and the bot extracts the CA + chain itself. No manual chain selection.
+_URL_RE = re.compile(
+    r"(?:https?://)?(?:www\.)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"
+    r"(?:/[^\s<>\"']*)?")
+# Explorer host -> chainId hint (generic *scan hosts fall through to the
+# CA-in-path scan; the chain then auto-detects from DexScreener).
+_EXPLORER_CHAIN = {
+    "etherscan.io": "ethereum", "bscscan.com": "bsc",
+    "basescan.org": "base", "arbiscan.io": "arbitrum",
+    "polygonscan.com": "polygon", "optimistic.etherscan.io": "optimism",
+    "snowtrace.io": "avalanche", "avascan.info": "avalanche",
+    "ftmscan.com": "fantom", "sonicscan.org": "sonic",
+    "cronoscan.com": "cronos", "gnosisscan.io": "gnosis",
+    "lineascan.build": "linea", "scrollscan.com": "scroll",
+    "blastscan.io": "blast", "mantlescan.xyz": "mantle",
+    "celoscan.io": "celo", "zksync-era.blockscout.com": "zksync",
+    "solscan.io": "solana", "solana.fm": "solana",
+    "explorer.solana.com": "solana", "tronscan.org": "tron",
+    "tonviewer.com": "ton", "tonscan.org": "ton",
+    "suiscan.xyz": "sui", "suivision.xyz": "sui",
+    "aptoscan.com": "aptos", "nearblocks.io": "near",
+    "seitrace.com": "sei",
+}
+# DexScreener URL chain slugs that differ from the API chainId.
+_DEX_SLUG = {"bsc": "bsc", "eth": "ethereum", "sol": "solana",
+             "arb": "arbitrum", "matic": "polygon", "avax": "avalanche",
+             "op": "optimism", "ftm": "fantom", "cro": "cronos",
+             "trx": "tron", "near": "near", "sui": "sui", "ton": "ton"}
+
+
+def _ca_segments(parts):
+    """CA-looking path/query segments, longest first."""
+    out = []
+    for seg in parts:
+        seg = urllib.parse.unquote(seg).strip(".,;:!?()[]{}<>\"'")
+        # gmgn-style "<chain>_<addr>" and axiom "<addr>_<chain>" tails
+        cands = [seg] + [t for t in re.split(r"[_=]", seg) if t]
+        for c in cands:
+            if is_ca(c) and c not in out:
+                out.append(c)
+    return sorted(out, key=len, reverse=True)
+
+
+def parse_link(text):
+    """Token link -> (ca, chain_hint|None), else None.
+
+    Handles DexScreener (dexscreener.com/<chain>/<pair|token>), pump.fun
+    (/coin/<mint>, /<mint>), Birdeye, Solscan, Etherscan-family explorers,
+    GMGN, Axiom, Photon, and any other URL carrying a CA in its path or
+    query. Chain hint is set only when the link itself names the chain;
+    otherwise DexScreener auto-detection decides."""
+    if not text:
+        return None
+    m = _URL_RE.search(text.strip())
+    if not m:
+        return None
+    raw = m.group(0).rstrip(".,;:!?)]}\"'")
+    if "/" not in raw and "?" not in raw:
+        return None  # bare domain, no token in it
+    url = raw if "://" in raw else "https://" + raw
+    try:
+        u = urllib.parse.urlparse(url)
+    except ValueError:
+        return None
+    host = (u.hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if "." not in host:
+        return None
+    segs = [x for x in u.path.split("/") if x]
+    query = [v for vals in urllib.parse.parse_qs(u.query).values()
+             for v in vals]
+    chain = None
+    if host.endswith("dexscreener.com") and len(segs) >= 2:
+        slug = segs[0].lower()
+        chain = _DEX_SLUG.get(slug) or resolve_chain_word(slug)
+        cas = _ca_segments(segs[1:] + query)
+        if cas:
+            return cas[0], chain
+        seg = urllib.parse.unquote(segs[1]).strip(".,;:!?()[]{}<>\"'")
+        if re.fullmatch(r"[A-Za-z0-9]{32,64}", seg):
+            return seg, chain  # lowercased pair address; search resolves
+        return None
+    if host in ("pump.fun", "pumpportal.fun") or host.endswith(".pump.fun"):
+        cas = _ca_segments(segs + query)
+        return (cas[0], "solana") if cas else None
+    if host.endswith("birdeye.so"):
+        qchain = urllib.parse.parse_qs(u.query).get("chain", [""])[0]
+        chain = resolve_chain_word(qchain) if qchain else None
+        if not chain:  # birdeye.so/token/<chain>/<addr> style
+            for seg in segs:
+                if seg.lower() in CHAINS or seg.lower() in CHAIN_ALIASES:
+                    chain = resolve_chain_word(seg)
+                    break
+        cas = _ca_segments(segs + query)
+        return (cas[0], chain) if cas else None
+    if host.endswith("gmgn.ai"):
+        for seg in segs:  # gmgn.ai/sol/token/<mint>, /base/token/<addr>
+            w = seg.lower()
+            if w in CHAIN_ALIASES or w in CHAINS:
+                chain = resolve_chain_word(w)
+                break
+        cas = _ca_segments(segs + query)
+        return (cas[0], chain) if cas else None
+    if host in _EXPLORER_CHAIN:
+        chain = _EXPLORER_CHAIN[host]
+    elif host.endswith(("axiom.trade", "tinyastro.io")):
+        chain = "solana"  # Axiom / Photon are Solana terminals
+    cas = _ca_segments(segs + query)
+    return (cas[0], chain) if cas else None
+
+
+_TICKER_STOP = {"buy", "sell", "ape", "balance", "equity", "position",
+                "positions", "profile", "help", "menu", "start", "chains",
+                "journal", "watchlist", "orders", "preset", "presets",
+                "leaderboard", "half", "dollars", "usd", "show", "the",
+                "yes", "no", "ok", "hi", "hello", "thanks", "of", "for",
+                "to", "in", "on", "at", "me", "my", "it", "is", "an",
+                "and", "with", "this", "that", "all", "some", "more"}
+
+
+def ticker_query(text):
+    """Bare $TICKER or plain ticker word -> query, else None.
+    Plain words must look like tickers (2-12 chars, alnum, starts with a
+    letter); chat words and CAs are excluded."""
+    t = (text or "").strip()
+    if t.startswith("$"):
+        q = t[1:]
+        return q if re.fullmatch(r"[A-Za-z][A-Za-z0-9]{1,11}", q) else None
+    if (re.fullmatch(r"[A-Za-z][A-Za-z0-9]{1,11}", t)
+            and t.lower() not in _TICKER_STOP and not is_ca(t)):
+        return t
+    return None
+
+
+def search_pairs(query):
+    """DexScreener search (ticker/name/CA) -> priced pairs."""
+    q = urllib.parse.quote(query, safe="")
+    try:
+        d = http_json(f"{DEX}/latest/dex/search?q={q}")
+        return [p for p in (d.get("pairs") or []) if p.get("priceUsd")]
+    except Exception:
+        return []
+
+
+def ticker_results(query, pairs=None, limit=8):
+    """Top ticker matches: exact symbol first, then liquidity.
+    Deduped to the best pair per token per chain."""
+    if pairs is None:
+        pairs = search_pairs(query)
+    best = {}
+    for p in pairs:
+        bt = p.get("baseToken") or {}
+        if not bt.get("address") or not p.get("chainId"):
+            continue
+        key = (p["chainId"], bt["address"].lower())
+        liq = (p.get("liquidity") or {}).get("usd") or 0
+        if key not in best or liq > ((best[key].get("liquidity") or {})
+                                     .get("usd") or 0):
+            best[key] = p
+    q = query.lower().lstrip("$")
+    def rank(p):
+        sym = ((p.get("baseToken") or {}).get("symbol") or "").lower()
+        name = ((p.get("baseToken") or {}).get("name") or "").lower()
+        exact = 0 if sym == q else (1 if name == q else 2)
+        return (exact, -((p.get("liquidity") or {}).get("usd") or 0))
+    return sorted(best.values(), key=rank)[:limit]
+
+
+def _age_str(p):
+    created = p.get("pairCreatedAt")
+    if not created:
+        return ""
+    h = max(0.0, (time.time() * 1000 - created) / 3_600_000)
+    return f"{h:.0f}h" if h < 48 else f"{h / 24:.0f}d"
+
+
+def ticker_picker(u, query):
+    """Ticker -> picker of top matches (chain/mcap/price/age), tap = card.
+    A single match opens its card directly."""
+    results = ticker_results(query)
+    if not results:
+        return (f"No token found for ${query.upper()} on any DexScreener "
+                "chain. Check the ticker, or paste a CA / token link."), MAIN_KB
+    if len(results) == 1:
+        p = results[0]
+        return token_card(u, p["baseToken"]["address"], chain=p["chainId"])
+    lines = [f"🔎 ${query.upper()} — {len(results)} matches, pick one "
+             "(exact ticker first, then liquidity):"]
+    rows = []
+    for i, p in enumerate(results):
+        bt = p["baseToken"]
+        liq = (p.get("liquidity") or {}).get("usd") or 0
+        mcap = p.get("marketCap") or p.get("fdv") or 0
+        age = _age_str(p)
+        lines.append(
+            f"{i + 1}. ${bt.get('symbol', '?')} · {chain_name(p['chainId'])}"
+            f" — Liq ${liq:,.0f} · MCap ${mcap:,.0f} · "
+            f"${float(p['priceUsd']):.6g}" + (f" · age {age}" if age else ""))
+        key = pos_key(p["chainId"], bt["address"])
+        cb = f"pick:{p['chainId']}:{bt['address']}"
+        if len(cb.encode()) > 64:  # long Sui/Aptos coin types
+            ref = f"#t{i}_{abs(hash(key)) % 10**8}"
+            u.setdefault("cb_refs", {})[ref] = key
+            cb = f"pickref:{ref}"
+        rows.append([(f"{i + 1}. ${bt.get('symbol', '?')} · "
+                      f"{chain_name(p['chainId'])} · Liq ${liq:,.0f}", cb)])
+    rows.append([("⬅️ Menu", "m:menu")])
+    return "\n".join(lines), kb(rows)
+
+
+def resolve_ref(ref):
+    """Any token reference -> (ca, chain_hint, ticker_query).
+    Exactly one of ca / ticker_query is set (both None = unusable)."""
+    ref = (ref or "").strip()
+    if is_chain_key(ref) and is_ca(split_key(ref)[1]):
+        chain, ca = split_key(ref)
+        return ca, chain, None
+    link = parse_link(ref)
+    if link:
+        return link[0], link[1], None
+    if is_ca(ref):
+        return ref, None, None
+    q = ticker_query(ref)
+    return None, None, q
 
 
 _sol = {"price": 150.0, "t": 0.0}
@@ -1243,9 +1483,13 @@ def do_sell(u, key, qty, price, liq, tag):
 
 
 def do_buy(u, ca, amt, chain=None):
-    """Returns (text, keyboard). ca may be a bare CA or a chain:CA key."""
-    if is_chain_key(ca):
-        chain, ca = split_key(ca)
+    """Returns (text, keyboard). ca may be a bare CA, chain:CA key,
+    token link, or ticker (ticker -> picker, tap opens the card)."""
+    _ca, _hint, _q = resolve_ref(ca)
+    if _q:
+        return ticker_picker(u, _q)
+    if _ca:
+        ca, chain = _ca, chain or _hint
     if chain:
         p = best_pair(ca, chain=chain)
     else:
@@ -1353,8 +1597,11 @@ def rug_extra(chain, ca):
 
 
 def token_card(u, ca, chain=None):
-    if is_chain_key(ca):
-        chain, ca = split_key(ca)
+    _ca, _hint, _q = resolve_ref(ca)
+    if _q:
+        return ticker_picker(u, _q)
+    if _ca:
+        ca, chain = _ca, chain or _hint
     if chain:
         p = best_pair(ca, chain=chain)
     else:
@@ -1970,8 +2217,9 @@ def positions_view(u):
 
 HELP = ("✦ BX Trader — multi-chain memecoin trading.\n"
         "⛓️ Every DexScreener chain: Solana, Ethereum, Base, BSC, Arbitrum, TON, Polygon, Avalanche, Sui, Tron, Near + more\n\n"
-        "Paste any CA → chain auto-detects (picker if on several chains), token card + "
-        "Buy buttons.\n"
+        "Paste any CA, DexScreener/pump.fun/explorer link, or ticker ($BONK) → "
+        "auto-detects, token card + Buy buttons (picker if ambiguous).\n"
+        "/search <ticker> — ticker search with picker\n"
         "/profile — rank, win rate, streak, PnL\n"
         "/leaderboard — demo equity board\n"
         "/watch <CA> · /watchlist · /unwatch <CA> — ±20% move alerts\n"
@@ -1982,7 +2230,7 @@ HELP = ("✦ BX Trader — multi-chain memecoin trading.\n"
         "/balance — cash + equity\n"
         "/addbalance 25 — add to balance (Adjust balance buttons add too)\n"
         "/setbalance 100 — set exact balance · /setamount 5\n"
-        "/buy <CA> [usd] — demo buy (force chain: /buy base <CA> 10)\n"
+        "/buy <CA|link|ticker> [usd] — demo buy (force chain: /buy base <CA> 10)\n"
         "/positions — open positions + PnL + Sell buttons\n"
         "/pnl — PnL card per open position + total (nothing closed)\n"
         "/pnl total · /pnl <CA|SYM> — total-only / one position card\n"
@@ -2021,9 +2269,12 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
                         "Send another amount:"), ADJUST_KB
             u["pending_input"] = ""
             return msg, MAIN_KB
-    # Bare CA pasted → Trojan-style token card, chain auto-detected
-    if len(parts) == 1 and is_ca(parts[0]):
+    # Bare CA / token link / ticker pasted → card, chain auto-detected
+    if len(parts) == 1 and (is_ca(parts[0]) or parse_link(parts[0])
+                            or ticker_query(parts[0])):
         return token_card(u, parts[0])
+    if parse_link(text) and not text.strip().startswith("/"):
+        return token_card(u, text)  # link embedded in a message
     cmd, args = parts[0].lower().split("@")[0], parts[1:]
     if cmd == "/admin":
         return handle_admin(state, user_id, args, text)
@@ -2038,6 +2289,10 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         return HELP + "\n/features — all 40 features" + extra, MAIN_KB
     if cmd == "/chains":
         return chains_text(), MAIN_KB
+    if cmd in ("/search", "/ticker", "/find"):
+        if not args:
+            return "Usage: /search <ticker> — or just paste $TICKER.", MAIN_KB
+        return ticker_picker(u, args[0].lstrip("$"))
     if cmd in ("/addbalance", "/topup", "/adjustbalance"):
         if not args:
             return adjust_text(u), ADJUST_KB
@@ -2075,7 +2330,8 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         if not args:
             return "Paste a CA, or /buy <CA> [usd].", MAIN_KB
         chain = None
-        if len(args) > 1 and is_ca(args[1]) and not is_ca(args[0]):
+        if len(args) > 1 and is_ca(args[1]) and not is_ca(args[0]) \
+                and not parse_link(args[0]):
             chain, args = resolve_chain_word(args[0]), args[1:]
         try:
             amt = float(args[1]) if len(args) > 1 else u["amount"]
@@ -2114,7 +2370,8 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         if not args:
             return watchlist_text(u), MAIN_KB
         chain = None
-        if len(args) > 1 and is_ca(args[1]) and not is_ca(args[0]):
+        if len(args) > 1 and is_ca(args[1]) and not is_ca(args[0]) \
+                and not parse_link(args[0]):
             chain, args = resolve_chain_word(args[0]), args[1:]
         p = best_pair(args[0], chain=chain)
         if not p:
@@ -2322,6 +2579,9 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
     if data.startswith("balset:"):
         u["cash"] = u["start"] = float(data[7:])
         return f"🏦 Demo cash set to ${u['cash']:,.2f}\nPaste a CA to trade.", MAIN_KB
+    if data.startswith("pickref:"):
+        key = u.get("cb_refs", {}).get(data[8:], "")
+        return token_card(u, key) if key else (HELP, MAIN_KB)
     if data.startswith("pick:"):
         _, cid, ca = data.split(":", 2)
         return token_card(u, ca, chain=cid)
@@ -2788,7 +3048,10 @@ def recap_text(u, label="Daily recap"):
 def parse_voice(u, text):
     """Voice-command-as-text: 'buy 5 dollars of <CA>', 'sell half <CA>'."""
     t = text.lower()
-    cas = [w for w in text.split() if is_ca(w.strip(".,"))]
+    cas = [w for w in text.split()
+           if is_ca(w.strip(".,")) or parse_link(w)]
+    if not cas:
+        cas = [w for w in text.split() if ticker_query(w)]
     if "balance" in t or "equity" in t:
         return balance_text(u), MAIN_KB
     if "position" in t:
@@ -3232,7 +3495,8 @@ COMMANDS = [
     {"command": "addbalance", "description": "Add to demo balance"},
     {"command": "setbalance", "description": "Set exact demo balance"},
     {"command": "setamount", "description": "Set $ per trade"},
-    {"command": "buy", "description": "Demo buy: /buy <CA> [usd]"},
+    {"command": "buy", "description": "Demo buy: /buy <CA|link|ticker> [usd]"},
+    {"command": "search", "description": "Ticker search: /search <ticker>"},
     {"command": "positions", "description": "Open positions + sell buttons"},
     {"command": "pnl", "description": "PnL cards: open positions + total"},
     {"command": "sell", "description": "Sell: /sell <CA> [pct]"},
@@ -3407,7 +3671,7 @@ def main():
          {"name": "BX Trader — Multi-Chain Trading"}),
         ("getMyDescription", "description", "setMyDescription",
          {"description": "Multi-chain memecoin trading for everyone: "
-          "every DexScreener chain. Paste any CA, chain auto-detects. "
+          "every DexScreener chain. Paste any CA, token link, or ticker — auto-detects. "
           "trade. Standard auto-sell: 50% @ 2x, 20% @ 5x, 15% @ 10x, 10% @ 25x, 5% moonbag, SL -50%."}),
         ("getMyShortDescription", "short_description",
          "setMyShortDescription",
@@ -3993,6 +4257,75 @@ def selftest():
           _u2["stats"]["wins"] == 1 and _u2["stats"]["losses"] == 0
           and _u2["stats"]["streak"] == 1
           and _u3["stats"]["wins"] == 1 and _u3["stats"]["losses"] == 0)
+
+    # --- link + ticker auto-detection
+    _pump = SOL[:40] + "pump"
+    check("parse DexScreener link chain+pair",
+          parse_link(f"https://dexscreener.com/base/{EVM}") == (EVM, "base")
+          and parse_link(f"dexscreener.com/solana/{SOL}") == (SOL, "solana"))
+    check("parse DexScreener lowercased pair link",
+          parse_link("https://dexscreener.com/solana/"
+                     "2kukckgyeutvtbkkypndckajeheekthxzfv7mfrilamc")
+          == ("2kukckgyeutvtbkkypndckajeheekthxzfv7mfrilamc", "solana"))
+    check("parse pump.fun coin + bare mint links",
+          parse_link(f"https://pump.fun/coin/{_pump}") == (_pump, "solana")
+          and parse_link(f"pump.fun/{_pump}") == (_pump, "solana"))
+    check("parse birdeye/solscan/etherscan/gmgn/axiom/photon links",
+          parse_link(f"https://birdeye.so/token/{EVM}?chain=base")
+          == (EVM, "base")
+          and parse_link(f"https://solscan.io/token/{SOL}") == (SOL, "solana")
+          and parse_link(f"https://etherscan.io/token/{EVM}")
+          == (EVM, "ethereum")
+          and parse_link(f"https://gmgn.ai/sol/token/{SOL}") == (SOL, "solana")
+          and parse_link(f"https://axiom.trade/meme/{SOL}") == (SOL, "solana")
+          and parse_link(f"https://photon-sol.tinyastro.io/en/lp/{SOL}")
+          == (SOL, "solana")
+          and parse_link("https://example.com/about") is None)
+    t, k = handle(state, chat, f"https://dexscreener.com/base/{EVM}")
+    check("pasted DexScreener link -> card on hinted chain",
+          "Base" in t and "$TEST" in t)
+    t, k = handle(state, chat, f"check https://pump.fun/coin/{_pump} bro")
+    check("embedded pump.fun link -> Solana card",
+          "Solana" in t and "$TEST" in t)
+    check("ticker_query $/plain/stopwords",
+          ticker_query("$BONK") == "BONK" and ticker_query("bonk") == "bonk"
+          and ticker_query("balance") is None
+          and ticker_query("hello world") is None
+          and ticker_query(SOL) is None)
+    global search_pairs
+    _saved_sp = search_pairs
+    def _fake_search(q):
+        def mk(sym, cid, ca, liq):
+            return dict(fake_pair(ca, cid), liquidity={"usd": liq},
+                        baseToken={"address": ca, "symbol": sym,
+                                   "name": sym.title()})
+        return [mk("BONKX", "solana", "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", 900000),
+                mk("BONK", "base", EVM, 50000),
+                mk("BONK", "solana", SOL, 200000),
+                mk("BONK", "solana", SOL, 1000)]  # dup token, lower liq
+    search_pairs = _fake_search
+    try:
+        _res = ticker_results("BONK")
+        check("ticker exact-first then liquidity, deduped",
+              [r["chainId"] for r in _res] == ["solana", "base", "solana"]
+              and _res[0]["baseToken"]["symbol"] == "BONK")
+        t, k = handle(state, chat, "$BONK")
+        check("$TICKER paste -> picker chain/liq/mcap/age",
+              "matches, pick one" in t and "Solana" in t and "Base" in t
+              and "Liq $" in t and "MCap $" in t and "age" in t
+              and any(b["callback_data"] == f"pick:solana:{SOL}"
+                      for row in k["inline_keyboard"] for b in row))
+        t, k = handle(state, chat, "BONK")
+        check("plain ticker paste -> picker", "matches, pick one" in t)
+        t, k = handle(state, chat, "/search BONK")
+        check("/search ticker -> picker", "matches, pick one" in t)
+        t, k = handle_callback(state, chat, f"pick:base:{EVM}")
+        check("ticker picker tap -> card", "Base" in t and "$TEST" in t)
+        search_pairs = lambda q: []
+        t, k = handle(state, chat, "$NOPECOIN")
+        check("unknown ticker -> clear no-match", "No token found" in t)
+    finally:
+        search_pairs = _saved_sp
 
     failed = [n for n, ok in checks if not ok]
     print(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed")

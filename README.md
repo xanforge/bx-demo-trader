@@ -32,9 +32,12 @@ zkSync, Mantle, Celo, Fantom/Sonic, Cronos, Gnosis, PulseChain, Sui,
 Aptos, Tron, Near, Sei, Injective, Cosmos chains, Bitcoin/Runes, and
 any chain added later (generic name/fee fallback, no code change needed).
 Paste any CA (EVM `0x…`, Solana base58, TON, Sui/Aptos coin type, Tron,
-Near, bech32, …) or a pair address → chain auto-detects from the
-address + DexScreener lookup; same address on several chains shows a
-picker with liquidity/mcap per chain (force with `/buy polygon <CA> 10`)
+Near, bech32, …), a pair address, a token link (DexScreener, pump.fun,
+Birdeye, Solscan, Etherscan-family explorers, GMGN, Axiom, Photon), or a
+ticker (`$BONK` / `BONK` / `/search BONK`) → chain and token auto-detect;
+same address on several chains, or several ticker matches, shows a
+picker with liquidity/mcap/price/age per option
+(force with `/buy polygon <CA> 10`)
 → token card with rug panel (liquidity/age/txns warnings + RugCheck on
 Solana, GoPlus taxes/honeypot/holders on EVM) + Buy $1/$5/$10 buttons.
 Fees simulated per chain: Solana 0.0001 SOL, Ethereum ~$1.50 gas,
@@ -46,7 +49,7 @@ Commands: `/start /chains /balance /addbalance /setbalance /setamount /buy <CA> 
 /positions /pnl /sell <CA> [pct] /journal /reset`. Auto-sell alerts (50% @ 2x,
 20% @ 5x, 15% @ 10x, 10% @ 25x, 5% moonbag, SL −50%) pushed to chat,
 checked every 15s, all chains.
-Selftest: `python3 telegram_bot.py --selftest` (124/124, 2026-12-21).
+Selftest: `python3 telegram_bot.py --selftest` (169/169, 2026-12-22).
 Go-live: BotFather `/newbot` → token via Secure Vault only,
 never chat → assistant writes `.env` (600) → `bash systemd/install.sh`
 (systemd service, run.sh fallback). Dry run: `--selftest`.
