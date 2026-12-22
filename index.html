@@ -179,6 +179,7 @@ const fmtP=p=> p>=1?"$"+p.toFixed(4):p>=0.01?"$"+p.toFixed(5):"$"+p.toPrecision(
 const fmtBig=n=> n>=1e9?"$"+(n/1e9).toFixed(2)+"B":n>=1e6?"$"+(n/1e6).toFixed(2)+"M":n>=1e3?"$"+(n/1e3).toFixed(1)+"K":fmt$(n);
 const pct=n=> (n>=0?"+":"")+n.toFixed(1)+"%";
 const cls=n=> n>=0?"pos":"neg";
+const caSafe=s=>String(s??"").replace(/[^A-Za-z0-9]/g,"");
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
 /* ---------- state ---------- */
@@ -381,10 +382,10 @@ function renderAll(){
       <div class="bar"><i style="width:${barW}%"></i></div>
       <div class="rules"><span>🛑 SL 0.50x</span><b class="${p.tp1?"done":""}">🎯 50% @ 2x</b><b class="${p.tp2?"done":""}">🎯 20% @ 5x</b><b class="${p.tp3?"done":""}">🎯 15% @ 10x</b><b class="${p.tp4?"done":""}">🎯 10% @ 25x</b><span>🚀 5% moonbag</span></div>
       <div class="row" style="margin-top:11px">
-        <button onclick="manualSell('${p.ca}',0.25)">Sell 25%</button>
-        <button onclick="manualSell('${p.ca}',0.5)">Sell 50%</button>
-        <button onclick="manualSell('${p.ca}',1)" style="border-color:var(--red);color:var(--red)">Sell all</button>
-        <button class="ghost" onclick="loadToken('${p.ca}');window.scrollTo({top:0,behavior:'smooth'})">View</button>
+        <button onclick="manualSell('${caSafe(p.ca)}',0.25)">Sell 25%</button>
+        <button onclick="manualSell('${caSafe(p.ca)}',0.5)">Sell 50%</button>
+        <button onclick="manualSell('${caSafe(p.ca)}',1)" style="border-color:var(--red);color:var(--red)">Sell all</button>
+        <button class="ghost" onclick="loadToken('${caSafe(p.ca)}');window.scrollTo({top:0,behavior:'smooth'})">View</button>
       </div></div>`;
   }).join(""):'<div class="small">No positions yet. Load a token above or pick from trending, set your amount, hit BUY.</div>';
   $("journal").innerHTML=S.journal.length?S.journal.slice(0,40).map(j=>`
@@ -415,7 +416,7 @@ async function loadTrending(){
     });
     const list=cas.map(ca=>byCa[ca]).filter(Boolean).slice(0,10);
     $("trending").innerHTML=list.map(p=>`
-      <div class="tok" onclick="loadToken('${p.baseToken.address}');window.scrollTo({top:0,behavior:'smooth'})">
+      <div class="tok" onclick="loadToken('${caSafe(p.baseToken.address)}');window.scrollTo({top:0,behavior:'smooth'})">
         ${p.info?.imageUrl?`<img src="${esc(p.info.imageUrl)}" onerror="this.style.display='none'">`:`<img alt="">`}
         <div><div class="nm">$${esc(p.baseToken.symbol)}</div><div class="sm">MC ${fmtBig(p.marketCap||p.fdv||0)} · Liq ${fmtBig(p.liquidity?.usd||0)} · ${ageStr(p.pairCreatedAt)}</div></div>
         <div class="rt"><div class="pr mono">${fmtP(parseFloat(p.priceUsd))}</div><div class="chg ${cls(p.priceChange?.h1||0)}">${pct(p.priceChange?.h1||0)} 1h</div></div>
@@ -432,7 +433,7 @@ async function searchOrLoad(){
       .sort((a,b)=>(b.liquidity?.usd||0)-(a.liquidity?.usd||0))
       .filter(p=>{const ca=p.baseToken.address;if(seen[ca])return false;seen[ca]=1;return true}).slice(0,6);
     $("tokenBox").innerHTML=list.length?list.map(p=>`
-      <div class="tok" onclick="loadToken('${p.baseToken.address}')">
+      <div class="tok" onclick="loadToken('${caSafe(p.baseToken.address)}')">
         ${p.info?.imageUrl?`<img src="${esc(p.info.imageUrl)}" onerror="this.style.display='none'">`:`<img alt="">`}
         <div><div class="nm">$${esc(p.baseToken.symbol)} <span class="mut" style="font-weight:600">${esc(p.baseToken.name)}</span></div>
         <div class="sm">MC ${fmtBig(p.marketCap||p.fdv||0)} · Liq ${fmtBig(p.liquidity?.usd||0)}</div></div>

@@ -37,8 +37,10 @@ with liq/mcap/chain filters, intel + quick-buy buttons, /scan auto alerts.
 
 Dry run (no token, no network):  python3 telegram_bot.py --selftest
 """
+import hmac
 import http.client
 import json
+import math
 import os
 import re
 import ssl
@@ -1419,7 +1421,8 @@ def do_sell(u, key, qty, price, liq, tag):
     closes the trade, returns TOTAL PnL incl. all previous partial
     sells (TP1/TP2/manual) — card, log and caller message use that."""
     pos = u["positions"].get(key)
-    if not pos or qty <= 0:
+    if not pos or not _finite(qty) or qty <= 0 \
+            or not _finite(price) or price <= 0:
         return None
     sym = pos["sym"]
     qty = min(qty, pos["qty"])
@@ -1493,6 +1496,8 @@ def do_sell(u, key, qty, price, liq, tag):
 def do_buy(u, ca, amt, chain=None):
     """Returns (text, keyboard). ca may be a bare CA, chain:CA key,
     token link, or ticker (ticker -> picker, tap opens the card)."""
+    if not _finite(amt) or amt <= 0:
+        return "Amount must be a finite number above $0.", MAIN_KB
     _ca, _hint, _q = resolve_ref(ca)
     if _q:
         return ticker_picker(u, _q)
@@ -1515,13 +1520,15 @@ def do_buy(u, ca, amt, chain=None):
     key = pos_key(chain, ca)
     u["last_key"] = key
     fee = fee_usd(chain)
-    if amt <= 0:
-        return "Amount must be above $0.", MAIN_KB
+    if not _finite(amt) or amt <= 0:
+        return "Amount must be a finite number above $0.", MAIN_KB
     if amt + fee > u["cash"]:
         return (f"Not enough demo cash: need ${amt + fee:,.2f} "
                 f"(incl. {CHAINS[chain]['name']} fee ${fee:,.2f}), "
                 f"have ${u['cash']:,.2f}. /addbalance to top up demo."), ADJUST_KB
     price = float(p["priceUsd"])
+    if not _finite(price) or price <= 0:
+        return "Price feed returned an invalid price — try again.", MAIN_KB
     liq = (p.get("liquidity") or {}).get("usd") or 0
     fill = price * (1 + impact(amt, liq))
     qty = amt / fill
@@ -1892,7 +1899,17 @@ def equity(u):
 
 
 def parse_money(s):
-    return float(str(s).strip().replace("$", "").replace(",", ""))
+    v = float(str(s).strip().replace("$", "").replace(",", ""))
+    if not math.isfinite(v):
+        raise ValueError("amount must be a finite number")
+    return v
+
+
+def _finite(v):
+    try:
+        return math.isfinite(float(v))
+    except (TypeError, ValueError):
+        return False
 
 
 def add_balance(u, amt):
@@ -2542,7 +2559,10 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         if not args:
             return "Pick amount per trade:", AMOUNT_KB
         try:
-            u["amount"] = float(args[0])
+            amt = parse_money(args[0])
+            if not (0 < amt <= 1_000_000):
+                raise ValueError
+            u["amount"] = amt
             return f"🎯 Amount per trade: ${u['amount']:,.2f}", MAIN_KB
         except ValueError:
             return "Usage: /setamount 5", AMOUNT_KB
@@ -2701,6 +2721,8 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
 
 
 def do_sell_cmd(u, ref, pct):
+    if not _finite(pct) or not (0 < pct <= 100):
+        return "Sell percent must be between 0 and 100.", MAIN_KB
     key = resolve(u, ref)
     if not key:
         return "No position in that CA.", MAIN_KB
@@ -2788,7 +2810,13 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
     if data.startswith("preset:"):
         return apply_preset(u, data[7:]), MAIN_KB
     if data.startswith("amt:"):
-        u["amount"] = float(data[4:])
+        try:
+            amt = parse_money(data[4:])
+            if not (0 < amt <= 1_000_000):
+                raise ValueError
+        except ValueError:
+            return "Invalid amount.", AMOUNT_KB
+        u["amount"] = amt
         return f"🎯 Amount per trade: ${u['amount']:,.2f}\nPaste a CA to trade.", MAIN_KB
     if data == "baladd:custom":
         u["pending_input"] = "addbalance"
@@ -2796,10 +2824,19 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
                 f"Current cash ${u['cash']:,.2f}"), ADJUST_KB
     if data.startswith(("baladd:", "bal:")):  # bal: = old preset buttons
         u["pending_input"] = ""
-        msg = add_balance(u, float(data.split(":", 1)[1]))
+        try:
+            msg = add_balance(u, parse_money(data.split(":", 1)[1]))
+        except ValueError:
+            msg = None
         return (msg or "Amount out of range.") + "\nPaste a CA to trade.", MAIN_KB
     if data.startswith("balset:"):
-        u["cash"] = u["start"] = float(data[7:])
+        try:
+            amt = parse_money(data[7:])
+            if not (0 < amt <= 1_000_000):
+                raise ValueError
+        except ValueError:
+            return "Invalid amount.", SETBAL_KB
+        u["cash"] = u["start"] = amt
         return f"🏦 Demo cash set to ${u['cash']:,.2f}\nPaste a CA to trade.", MAIN_KB
     if data.startswith("pickref:"):
         key = u.get("cb_refs", {}).get(data[8:], "")
@@ -3947,6 +3984,12 @@ def run_webhook(state):
     # Render-generated values can violate that -> derive a safe token.
     import hashlib as _hl
     secret = _hl.sha256(_raw_secret.encode()).hexdigest() if _raw_secret else ""
+    if not secret:
+        # Fail closed: without a secret anyone who finds the URL
+        # could POST forged Telegram updates (incl. spoofed
+        # admin user ids). Set WEBHOOK_SECRET and restart.
+        sys.exit("WEBHOOK_SECRET is required in webhook mode "
+                 "(refusing to accept unauthenticated updates)")
     public = (os.environ.get("PUBLIC_URL") or
               os.environ.get("RENDER_EXTERNAL_URL", "")).strip().rstrip("/")
     if public:
@@ -3980,11 +4023,14 @@ def run_webhook(state):
         def do_POST(self):
             if self.path.split("?")[0] != "/telegram":
                 return self._reply(404, b"not found")
-            if secret and self.headers.get(
-                    "X-Telegram-Bot-Api-Secret-Token") != secret:
+            if not hmac.compare_digest(
+                    self.headers.get("X-Telegram-Bot-Api-Secret-Token") or "",
+                    secret):
                 return self._reply(403, b"forbidden")
             try:
                 n = int(self.headers.get("Content-Length") or 0)
+                if n < 0 or n > 1_000_000:
+                    return self._reply(413, b"too large")
                 upd = json.loads(self.rfile.read(n) or b"{}")
             except Exception:
                 return self._reply(400, b"bad json")
