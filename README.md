@@ -38,8 +38,18 @@ ticker (`$BONK` / `BONK` / `/search BONK`) → chain and token auto-detect;
 same address on several chains, or several ticker matches, shows a
 picker with liquidity/mcap/price/age per option
 (force with `/buy polygon <CA> 10`)
-→ token card with rug panel (liquidity/age/txns warnings + RugCheck on
-Solana, GoPlus taxes/honeypot/holders on EVM) + Buy $1/$5/$10 buttons.
+→ full intel card (Phanes/Rick-style): price, mcap/FDV, liquidity +
+liq/mcap ratio, pair age, 5m/1h/6h/24h price change + volume + buys/sells
+with buy/sell ratio, holders/top-10 concentration, mint/freeze authority,
+LP lock/burn, dev/owner holdings, taxes, honeypot/proxy/mintable risk
+flags, socials/website, DexScreener/pump.fun/explorer link buttons
+(GoPlus EVM+Solana, RugCheck Solana) + Buy $1/$5/$10/$25, Refresh and
+Watch buttons.
+Scanner: `/scan new|trending|boosted [chain] [minLiq] [maxMcap]` lists
+fresh pairs (latest DexScreener profiles), trending (top boosted) or latest
+boosted with liquidity/mcap/age/txn/rug summary + per-token intel and
+quick-buy buttons; `/scan auto on [chain] [minLiq]` pushes fresh-pair
+intel alerts (~every 5m); `/scan <CA|link|ticker>` = intel card.
 Fees simulated per chain: Solana 0.0001 SOL, Ethereum ~$1.50 gas,
 Tron ~$0.50, most L2s/alt-L1s $0.02–$0.10 — card warns when fee eats
 >5% of the clip (mainnet vs small capital).
@@ -49,7 +59,7 @@ Commands: `/start /chains /balance /addbalance /setbalance /setamount /buy <CA> 
 /positions /pnl /sell <CA> [pct] /journal /reset`. Auto-sell alerts (50% @ 2x,
 20% @ 5x, 15% @ 10x, 10% @ 25x, 5% moonbag, SL −50%) pushed to chat,
 checked every 15s, all chains.
-Selftest: `python3 telegram_bot.py --selftest` (169/169, 2026-12-22).
+Selftest: `python3 telegram_bot.py --selftest` (176/176, 2026-12-22).
 Go-live: BotFather `/newbot` → token via Secure Vault only,
 never chat → assistant writes `.env` (600) → `bash systemd/install.sh`
 (systemd service, run.sh fallback). Dry run: `--selftest`.

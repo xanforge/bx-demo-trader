@@ -28,8 +28,12 @@ Auto-sell ladder (checked every 15s, alerts pushed to chat):
 Fees simulated per chain (see CHAINS) — Ethereum mainnet gas eats
 small clips, the card/buy message shows fee % so that is visible.
 
-Rug panel: liquidity/age/txns/volume warnings on every card, plus
-RugCheck (Solana) and GoPlus token security (EVM) when reachable.
+Intel card (Phanes/Rick-style) on every CA/link/ticker: price, mcap/FDV,
+liq + liq/mcap, age, 5m/1h/6h/24h change+volume+buys/sells, holders/top10,
+mint/freeze authority, LP lock/burn, dev holdings, taxes, risk flags,
+socials + DexScreener/pump.fun/explorer links (GoPlus EVM+Solana,
+RugCheck Solana, when reachable). /scan = fresh/trending/boosted scanner
+with liq/mcap/chain filters, intel + quick-buy buttons, /scan auto alerts.
 
 Dry run (no token, no network):  python3 telegram_bot.py --selftest
 """
@@ -280,9 +284,13 @@ def http_json(url, payload=None, timeout=20, attempts=3):
 # ---------- Telegram helpers (inline keyboards, Trojan-style) ----------
 
 def kb(rows):
-    """rows: list of rows, each a list of (label, callback_data)."""
-    return {"inline_keyboard": [
-        [{"text": t, "callback_data": d} for t, d in row] for row in rows]}
+    """rows: list of rows, each a list of (label, callback_data|url).
+    An http(s) value becomes a URL button instead of a callback."""
+    def btn(t, d):
+        return {"text": t, "url": d} if str(d).startswith("http") \
+            else {"text": t, "callback_data": d}
+    return {"inline_keyboard": [[btn(t, d) for t, d in row]
+                                for row in rows]}
 
 
 MAIN_KB = kb([
@@ -1553,50 +1561,204 @@ def do_buy(u, ca, amt, chain=None):
             f"Auto-sell armed: {ladder_text(s)}{warn}"), sell_kb(key)
 
 
-def rug_extra(chain, ca):
-    """Best-effort external rug data. Returns '' when unavailable."""
+
+# ---------- Token intel card (Phanes/Rick-style) + scanner ----------
+_EXPLORER_URL = {
+    "solana": "https://solscan.io/token/{}", "ethereum":
+    "https://etherscan.io/token/{}", "base": "https://basescan.org/token/{}",
+    "bsc": "https://bscscan.com/token/{}", "arbitrum":
+    "https://arbiscan.io/token/{}", "polygon":
+    "https://polygonscan.com/token/{}", "optimism":
+    "https://optimistic.etherscan.io/token/{}", "avalanche":
+    "https://snowtrace.io/token/{}", "linea":
+    "https://lineascan.build/token/{}", "scroll":
+    "https://scrollscan.com/token/{}", "blast":
+    "https://blastscan.io/token/{}", "mantle":
+    "https://mantlescan.xyz/token/{}", "celo":
+    "https://celoscan.io/token/{}", "fantom": "https://ftmscan.com/token/{}",
+    "sonic": "https://sonicscan.org/token/{}", "cronos":
+    "https://cronoscan.com/token/{}", "gnosis":
+    "https://gnosisscan.io/token/{}", "tron":
+    "https://tronscan.org/#/token20/{}", "ton":
+    "https://tonviewer.com/{}", "sui": "https://suiscan.xyz/mainnet/coin/{}",
+    "aptos": "https://aptoscan.com/coin/{}", "near":
+    "https://nearblocks.io/token/{}", "sei":
+    "https://seitrace.com/token/{}",
+}
+_intel_cache = {}
+
+
+def _fmt_usd(v):
+    v = float(v or 0)
+    for div, suf in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if abs(v) >= div:
+            return f"${v / div:,.2f}{suf}"
+    return f"${v:,.2f}" if abs(v) < 100 else f"${v:,.0f}"
+
+
+def _pct(v):
+    try:
+        return float(v) * 100
+    except (TypeError, ValueError):
+        return None
+
+
+def security_intel(chain, ca):
+    """Holder/authority/LP/risk intel from GoPlus (EVM+Solana) and
+    RugCheck (Solana). Cached 120s. Returns dict with display lines and
+    risk flags; empty dict when APIs unreachable/unsupported."""
     if not RUG_FETCH:
-        return ""
+        return {}
+    key = (chain, ca.lower())
+    hit = _intel_cache.get(key)
+    if hit and time.time() - hit[0] < 120:
+        return hit[1]
+    out = {"lines": [], "flags": []}
     try:
         if chain == "solana":
-            d = http_json(
-                f"https://api.rugcheck.xyz/v1/tokens/{ca}/report/summary",
-                timeout=8)
-            risks = [r.get("name") for r in (d.get("risks") or [])
-                     if r.get("name")]
-            out = f"\n🛡️ RugCheck score {d.get('score', '?')}"
-            if risks:
-                out += " · risks: " + ", ".join(risks[:4])
-            return out
-        cid = GOPLUS_CHAIN_ID.get(chain)
-        if cid:
-            d = http_json(
-                f"https://api.gopluslabs.io/api/v1/token_security/{cid}"
-                f"?contract_addresses={ca}", timeout=8)
-            r = (d.get("result") or {}).get(ca.lower()) or {}
-            if not r:
-                return ""
-            def tax(v):
-                try:
-                    return f"{float(v) * 100:.0f}%"
-                except (TypeError, ValueError):
-                    return "?"
-            out = (f"\n🛡️ GoPlus: buy tax {tax(r.get('buy_tax'))} · "
-                   f"sell tax {tax(r.get('sell_tax'))} · "
-                   f"holders {r.get('holder_count', '?')}")
-            if r.get("is_honeypot") == "1":
-                out += "\n🚨 HONEYPOT flagged by GoPlus — do not buy."
-            if r.get("cannot_sell_all") == "1":
-                out += "\n⚠️ Cannot sell all (GoPlus)."
-            if r.get("is_open_source") == "0":
-                out += "\n⚠️ Contract not open source."
-            return out
+            d = http_json("https://api.gopluslabs.io/api/v1/solana/"
+                          f"token_security?contract_addresses={ca}",
+                          timeout=8)
+            r = (d.get("result") or {}).get(ca) or {}
+            if r:
+                holders = r.get("holders") or []
+                top10 = sum(_pct(h.get("percent")) or 0
+                            for h in holders[:10])
+                if holders:
+                    out["lines"].append(
+                        f"👥 Holders {r.get('holder_count', '?')} · "
+                        f"top10 {top10:.1f}%")
+                    if top10 > 40:
+                        out["flags"].append(f"top10 holds {top10:.0f}%")
+                for label, field in (("Mint authority", "mintable"),
+                                     ("Freeze authority", "freezable"),
+                                     ("Closable", "closable")):
+                    st = (r.get(field) or {}).get("status")
+                    if st is not None:
+                        out["lines"].append(
+                            f"{'⚠️' if st == '1' else '✅'} {label}: "
+                            f"{'ACTIVE' if st == '1' else 'revoked/none'}")
+                        if st == "1" and field != "closable":
+                            out["flags"].append(f"{label.lower()} active")
+                meta = (r.get("metadata") or {}).get("mutable")
+                if meta is not None:
+                    out["lines"].append(
+                        f"{'⚠️' if meta else '✅'} Metadata: "
+                        f"{'mutable' if meta else 'immutable'}")
+                creators = r.get("creators") or []
+                dev = sum(_pct(c.get("percent")) or 0 for c in creators)
+                if creators:
+                    out["lines"].append(f"👨‍💻 Dev/creator holds {dev:.1f}%")
+                    if dev > 10:
+                        out["flags"].append(f"dev holds {dev:.0f}%")
+                burn = [float(x["burn_percent"]) for x in (r.get("dex") or [])
+                        if x.get("burn_percent") is not None]
+                if burn:
+                    out["lines"].append(
+                        f"🔥 LP burn up to {max(burn):.0f}% (GoPlus)")
+            d = http_json("https://api.rugcheck.xyz/v1/tokens/"
+                          f"{ca}/report/summary", timeout=8)
+            if d:
+                risks = [x.get("name") for x in (d.get("risks") or [])
+                         if x.get("name")]
+                line = (f"🛡️ RugCheck score {d.get('score', '?')} "
+                        f"(normalised {d.get('score_normalised', '?')}/100)")
+                if d.get("lpLockedPct") is not None:
+                    line += f" · LP locked {float(d['lpLockedPct']):.0f}%"
+                out["lines"].append(line)
+                if risks:
+                    out["lines"].append("⚠️ RugCheck risks: "
+                                        + ", ".join(risks[:4]))
+                    out["flags"].extend(risks[:2])
+        else:
+            cid = GOPLUS_CHAIN_ID.get(chain)
+            if cid:
+                d = http_json("https://api.gopluslabs.io/api/v1/"
+                              f"token_security/{cid}"
+                              f"?contract_addresses={ca}", timeout=8)
+                r = (d.get("result") or {}).get(ca.lower()) or {}
+                if r:
+                    def tax(v):
+                        t = _pct(v)
+                        return f"{t:.0f}%" if t is not None else "?"
+                    holders = r.get("holders") or []
+                    top10 = sum(_pct(h.get("percent")) or 0
+                                for h in holders[:10])
+                    out["lines"].append(
+                        f"👥 Holders {r.get('holder_count', '?')} · "
+                        f"top10 {top10:.1f}% · buy tax {tax(r.get('buy_tax'))}"
+                        f" · sell tax {tax(r.get('sell_tax'))}")
+                    if top10 > 40:
+                        out["flags"].append(f"top10 holds {top10:.0f}%")
+                    for label, field, bad in (
+                            ("Honeypot", "is_honeypot", "1"),
+                            ("Cannot sell all", "cannot_sell_all", "1"),
+                            ("Mintable", "is_mintable", "1"),
+                            ("Proxy contract", "is_proxy", "1"),
+                            ("Hidden owner", "hidden_owner", "1"),
+                            ("Can reclaim ownership",
+                             "can_take_back_ownership", "1"),
+                            ("Transfer pausable", "transfer_pausable", "1"),
+                            ("Blacklist function", "is_blacklisted", "1"),
+                            ("Slippage modifiable",
+                             "personal_slippage_modifiable", "1"),
+                            ("Open source", "is_open_source", "0")):
+                        v = r.get(field)
+                        if v is not None and str(v) == bad:
+                            out["flags"].append(label.lower())
+                    owner = _pct(r.get("owner_percent"))
+                    creator = _pct(r.get("creator_percent"))
+                    if owner is not None or creator is not None:
+                        out["lines"].append(
+                            f"👨‍💻 Owner {owner or 0:.1f}% · "
+                            f"creator {creator or 0:.1f}%")
+                        if (owner or 0) > 10:
+                            out["flags"].append(f"owner holds {owner:.0f}%")
+                    lp = r.get("lp_holders") or []
+                    locked = sum(_pct(h.get("percent")) or 0 for h in lp
+                                 if str(h.get("is_locked")) == "1")
+                    if lp:
+                        out["lines"].append(
+                            f"🔒 LP locked/burned ~{locked:.0f}% (GoPlus)")
+                        if locked < 50:
+                            out["flags"].append("LP mostly unlocked")
+                    if r.get("is_honeypot") == "1":
+                        out["lines"].append(
+                            "🚨 HONEYPOT flagged by GoPlus — do not buy.")
     except Exception:
-        return ""
-    return ""
+        pass
+    _intel_cache[key] = (time.time(), out)
+    return out
+
+
+def rug_extra(chain, ca):
+    """Legacy one-line rug summary (analysis commands)."""
+    intel = security_intel(chain, ca)
+    return ("\n" + "\n".join(intel["lines"])) if intel.get("lines") else ""
+
+
+def intel_kb(u, key, p, ca):
+    k = _cb_key(key, "buy:10")
+    rows = [[("🟢 Buy $1", f"buy:1:{k}"), ("🟢 Buy $5", f"buy:5:{k}"),
+             ("🟢 Buy $10", f"buy:10:{k}"),
+             ("🟢 Buy $25", f"buy:25:{k}")],
+            [("🔄 Refresh", f"card:{k}"), ("👁️ Watch", f"watch:{k}"),
+             ("📊 Positions", "m:positions")]]
+    links = []
+    if p.get("url"):
+        links.append(("📈 DexScreener", p["url"]))
+    if p["chainId"] == "solana" and ca.endswith("pump"):
+        links.append(("💊 pump.fun", f"https://pump.fun/coin/{ca}"))
+    tpl = _EXPLORER_URL.get(p["chainId"])
+    if tpl:
+        links.append(("🔍 Explorer", tpl.format(ca)))
+    if links:
+        rows.append(links)
+    return kb(rows)
 
 
 def token_card(u, ca, chain=None):
+    """Full intel card on any CA/link/ticker resolution."""
     _ca, _hint, _q = resolve_ref(ca)
     if _q:
         return ticker_picker(u, _q)
@@ -1620,47 +1782,84 @@ def token_card(u, ca, chain=None):
     u["last_key"] = key
     price = float(p["priceUsd"])
     liq = (p.get("liquidity") or {}).get("usd") or 0
-    mcap = p.get("marketCap") or p.get("fdv") or 0
+    mcap = p.get("marketCap") or 0
+    fdv = p.get("fdv") or 0
     sym = p["baseToken"]["symbol"]
     name = p["baseToken"].get("name", sym)
-    chg = (p.get("priceChange") or {}).get("h1")
-    tx = (p.get("txns") or {}).get("h1") or {}
-    vol = (p.get("volume") or {}).get("h24") or 0
+    quote = (p.get("quoteToken") or {}).get("symbol", "?")
     fee = fee_usd(chain)
-    warn = ""
+    flags = []
     if liq < 5000:
-        warn += "\n⚠️ Thin liquidity (<$5k) — high rug/slippage risk."
-    if tx.get("sells", 0) > tx.get("buys", 0) * 2 and tx.get("sells", 0) > 20:
-        warn += "\n⚠️ Sell pressure >2x buys (1h)."
+        flags.append("thin liquidity (<$5k)")
     created = p.get("pairCreatedAt")
     age_line = ""
     if created:
         age_h = max(0.0, (time.time() * 1000 - created) / 3_600_000)
-        age_line = f" · pair age {age_h:.1f}h" if age_h < 48 else \
-            f" · pair age {age_h / 24:.0f}d"
+        age_line = (f"{age_h * 60:.0f}m" if age_h < 1 else
+                    f"{age_h:.1f}h" if age_h < 48 else f"{age_h / 24:.0f}d")
         if age_h < 1:
-            warn += "\n⚠️ Pair <1h old — fresh launch, rug window open."
+            flags.append("pair <1h old — rug window open")
     if mcap and liq and mcap / liq > 50:
-        warn += "\n⚠️ MCap/liq >50x — exit liquidity is thin vs valuation."
+        flags.append(f"mcap/liq {mcap / liq:.0f}x — thin exit")
+    tx1 = (p.get("txns") or {}).get("h1") or {}
+    if tx1.get("sells", 0) > tx1.get("buys", 0) * 2 and tx1.get("sells", 0) > 20:
+        flags.append("sell pressure >2x buys (1h)")
     if fee / max(u["amount"], 0.01) > 0.05:
-        warn += (f"\n⚠️ {CHAINS[chain]['name']} fee ${fee:,.2f} eats "
-                 f"{fee / u['amount'] * 100:.0f}% of a ${u['amount']:,.0f} clip.")
-    pos = u["positions"].get(key)
-    pos_line = ""
-    if pos:
-        mult = price / pos["avg"]
-        pos_line = (f"\n📌 Your position: {mult:.2f}x · "
-                    f"value ${pos['qty'] * price:,.2f}")
+        flags.append(f"{CHAINS[chain]['name']} fee ${fee:,.2f} eats "
+                     f"{fee / u['amount'] * 100:.0f}% of a "
+                     f"${u['amount']:,.0f} clip")
+    intel = security_intel(chain, ca)
+    flags.extend(intel.get("flags") or [])
     _rs, _rr = rug_score(p)
-    warn += (f"\n🛡️ Rug {_rs}/100 · lore {lore_score(p)}/100 · "
-             f"{' '.join(narrative_tags(sym, name))}")
-    return (f"✦ ${sym} — {name} · ⛓️ {CHAINS[chain]['name']} "
-            f"({p.get('dexId', '?')})\n"
-            f"Price ${price:.6g}" + (f" · 1h {chg:+.1f}%" if chg is not None else "") + "\n"
-            f"MCap ${mcap:,.0f} · Liq ${liq:,.0f} · Vol24h ${vol:,.0f}{age_line}\n"
-            f"Fee/trade ${fee:,.4f} ({CHAINS[chain]['fee_label']}) · "
-            f"Cash ${u['cash']:,.2f} · default buy ${u['amount']:,.2f}"
-            f"{pos_line}{warn}{rug_extra(chain, ca)}\n{ca}"), buy_kb(key)
+    lines = [f"✦ ${sym} — {name}",
+             f"⛓️ {CHAINS[chain]['name']} · {p.get('dexId', '?')} · "
+             f"pair {sym}/{quote}" + (f" · age {age_line}" if age_line else ""),
+             f"💵 Price ${price:.6g}"]
+    cap = []
+    if mcap:
+        cap.append(f"MCap {_fmt_usd(mcap)}")
+    if fdv and fdv != mcap:
+        cap.append(f"FDV {_fmt_usd(fdv)}")
+    cap.append(f"Liq {_fmt_usd(liq)}")
+    if mcap and liq:
+        cap.append(f"liq/mcap {liq / mcap * 100:.1f}%")
+    lines.append(" · ".join(cap))
+    pc, vol, txns = p.get("priceChange") or {}, p.get("volume") or {}, \
+        p.get("txns") or {}
+    for tf in ("m5", "h1", "h6", "h24"):
+        if tf not in pc and tf not in vol and tf not in txns:
+            continue
+        tx = txns.get(tf) or {}
+        buys, sells = tx.get("buys", 0), tx.get("sells", 0)
+        ratio = f"{buys / sells:.2f}" if sells else ("∞" if buys else "—")
+        chg = pc.get(tf)
+        lines.append(
+            f"{tf}: " + (f"{chg:+.1f}%" if chg is not None else "—")
+            + f" · vol {_fmt_usd(vol.get(tf) or 0)}"
+            + f" · 🟢{buys} 🔴{sells} (b/s {ratio})")
+    lines.extend(intel.get("lines") or [])
+    lines.append(f"🛡️ Rug {_rs}/100 · lore {lore_score(p)}/100 · "
+                 f"{' '.join(narrative_tags(sym, name))}")
+    if flags:
+        lines.append("🚩 Flags: " + " · ".join(dict.fromkeys(flags)))
+    info = p.get("info") or {}
+    socials = [f"{x.get('type', 'link')}: {x['url']}"
+               for x in (info.get("socials") or []) if x.get("url")]
+    sites = [w["url"] for w in (info.get("websites") or []) if w.get("url")]
+    if sites or socials:
+        lines.append("🌐 " + " · ".join(sites[:1] + socials[:3]))
+    pos = u["positions"].get(key)
+    if pos:
+        lines.append(f"📌 Your position: {price / pos['avg']:.2f}x · "
+                     f"value ${pos['qty'] * price:,.2f}")
+    lines.append(f"💰 Cash ${u['cash']:,.2f} · default buy "
+                 f"${u['amount']:,.2f} · fee/trade ${fee:,.4f} "
+                 f"({CHAINS[chain]['fee_label']})")
+    lines.append(f"🎯 Ladder: {ladder_text(u['settings'])}")
+    lines.append(ca)
+    if p.get("pairAddress"):
+        lines.append(f"Pair: {p['pairAddress']}")
+    return "\n".join(lines), intel_kb(u, key, p, ca)
 
 
 def chains_text():
@@ -2220,6 +2419,8 @@ HELP = ("✦ BX Trader — multi-chain memecoin trading.\n"
         "Paste any CA, DexScreener/pump.fun/explorer link, or ticker ($BONK) → "
         "auto-detects, token card + Buy buttons (picker if ambiguous).\n"
         "/search <ticker> — ticker search with picker\n"
+        "/scan — scanner: /scan new|trending|boosted [chain] [minLiq] [maxMcap]\n"
+        "/scan auto on [chain] [minLiq] — fresh-pair alerts · /scan <CA> = intel card\n"
         "/profile — rank, win rate, streak, PnL\n"
         "/leaderboard — demo equity board\n"
         "/watch <CA> · /watchlist · /unwatch <CA> — ±20% move alerts\n"
@@ -2289,6 +2490,27 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         return HELP + "\n/features — all 40 features" + extra, MAIN_KB
     if cmd == "/chains":
         return chains_text(), MAIN_KB
+    if cmd in ("/scan", "/intel", "/token"):
+        if args and args[0].lower() == "auto":
+            on = len(args) > 1 and args[1].lower() in ("on", "yes", "1")
+            chain, min_liq = None, 5000
+            for a in args[2:]:
+                if a.lower() in CHAINS or a.lower() in CHAIN_ALIASES:
+                    chain = resolve_chain_word(a.lower())
+                else:
+                    try:
+                        min_liq = parse_money(a)
+                    except ValueError:
+                        pass
+            u["scan_auto"] = {"on": on, "chain": chain,
+                              "min_liq": min_liq, "seen": []}
+            return (f"📡 Auto-scan {'ON' if on else 'OFF'}"
+                    + (f" — fresh pairs"
+                       + (f" on {chain_name(chain)}" if chain else "")
+                       + f" with liq ≥ {_fmt_usd(min_liq)} will alert "
+                         "here (checked ~every 5m). /scan auto off to stop."
+                       if on else ".")), MAIN_KB
+        return scan_cmd(u, args)
     if cmd in ("/search", "/ticker", "/find"):
         if not args:
             return "Usage: /search <ticker> — or just paste $TICKER.", MAIN_KB
@@ -2588,10 +2810,28 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
     if data.startswith("card:"):
         ref = data[5:]
         return token_card(u, u.get("last_key", "") if ref == "@last" else ref)
+    if data.startswith("scan:"):
+        return scanner(u, data[5:] if data[5:] in
+                       ("new", "trending", "boosted") else "trending")
+    if data.startswith("watch:"):
+        ref = data[6:]
+        key = u.get("last_key", "") if ref == "@last" else             u.get("cb_refs", {}).get(ref, ref)
+        p = best_pair(key) if key else None
+        if not p:
+            return "No pair found to watch.", MAIN_KB
+        chain = p["chainId"]
+        ca = norm_ca(chain, p["baseToken"]["address"])
+        u["watchlist"][pos_key(chain, ca)] = {
+            "sym": p["baseToken"]["symbol"], "chain": chain, "ca": ca,
+            "price": float(p["priceUsd"])}
+        return (f"👁️ Watching ${p['baseToken']['symbol']} "
+                f"[{CHAINS[chain]['name']}] @ ${float(p['priceUsd']):.6g} "
+                f"— alert at ±20%."), MAIN_KB
     if data.startswith("buy:"):
         _, amt, key = data.split(":", 2)
         if key == "@last":
             key = u.get("last_key", "")
+        key = u.get("cb_refs", {}).get(key, key)
         return do_buy(u, key, float(amt))
     if data.startswith("sell:"):
         _, pct, key = data.split(":", 2)
@@ -2713,6 +2953,38 @@ def auto_sell_loop(state):
                                  f"(watchlist alert)", MAIN_KB)
                         except Exception:
                             pass
+                # Auto-scan fresh-pair alerts (~every 5m per user)
+                sa = u.get("scan_auto") or {}
+                if sa.get("on") and time.time() - sa.get("last", 0) > 300:
+                    sa["last"] = time.time()
+                    try:
+                        feed = fetch_scan_feed("new")
+                        if sa.get("chain"):
+                            feed = [(c, a) for c, a in feed
+                                    if c == sa["chain"]]
+                        sent_n = 0
+                        for cid, ca in feed[:20]:
+                            if sent_n >= 3:
+                                break
+                            seen_key = f"{cid}:{ca.lower()}"
+                            if seen_key in sa.get("seen", []):
+                                continue
+                            sa.setdefault("seen", []).append(seen_key)
+                            del sa["seen"][:-200]
+                            p = best_pair(ca, chain=cid)
+                            if not p:
+                                continue
+                            liq = (p.get("liquidity") or {}).get("usd") or 0
+                            if liq < sa.get("min_liq", 5000):
+                                continue
+                            text, card_kb = token_card(u, ca, chain=cid)
+                            send(int(chat_id),
+                                 "📡 Auto-scan fresh pair:\n" + text,
+                                 card_kb)
+                            sent_n += 1
+                            changed = True
+                    except Exception:
+                        pass
                 # Limit orders + DCA
                 for o in list(u["orders"]):
                     try:
@@ -2887,47 +3159,129 @@ def snapshot_equity(u):
     del u["equity_history"][:-200]
 
 
-def fetch_trending():
-    """DexScreener boosted tokens -> pairs on supported chains."""
-    out = []
+
+def fetch_scan_feed(mode):
+    """DexScreener feeds -> [(chainId, tokenAddress)].
+    new = latest token profiles, boosted = latest boosts,
+    trending = top boosts."""
+    url = {"new": f"{DEX}/token-profiles/latest/v1",
+           "boosted": f"{DEX}/token-boosts/latest/v1",
+           "trending": f"{DEX}/token-boosts/top/v1"}[mode]
+    out, seen = [], set()
     try:
-        boosts = http_json(f"{DEX}/token-boosts/top/v1", timeout=10)
-        for b in (boosts if isinstance(boosts, list) else [])[:30]:
-            if b.get("chainId") and b.get("tokenAddress"):
-                out.append((b["chainId"], b["tokenAddress"]))
+        items = http_json(url, timeout=10)
+        for b in (items if isinstance(items, list) else []):
+            cid, ca = b.get("chainId"), b.get("tokenAddress")
+            if cid and ca and (cid, ca.lower()) not in seen:
+                seen.add((cid, ca.lower()))
+                out.append((cid, ca))
     except Exception:
         pass
     return out
 
 
-def trending_text(u, limit=8):
-    items = fetch_trending()
-    if not items:
-        return ("🔥 Trending unavailable right now (DexScreener boost feed "
-                "empty/unreachable). Paste a CA for a card.")
-    lines = ["🔥 Scanner — trending/boosted (supported chains)"]
-    shown = 0
-    for chain, ca in items:
-        if shown >= limit:
+def fetch_trending():
+    return fetch_scan_feed("trending")
+
+
+def scanner(u, mode="trending", chain=None, min_liq=1000, max_mcap=0,
+            limit=8):
+    """Fresh/trending scanner with liq/mcap/chain filters + buy buttons.
+    mode: new (latest profiles, youngest first) | trending | boosted."""
+    items = fetch_scan_feed(mode)
+    if chain:
+        items = [(c, a) for c, a in items if c == chain]
+    rows = []
+    for cid, ca in items[:30]:
+        if len(rows) >= limit * 2:
             break
         try:
-            p = best_pair(ca, chain=chain)
+            p = best_pair(ca, chain=cid)
         except Exception:
             continue
         if not p:
             continue
-        sym = p["baseToken"]["symbol"]
         liq = (p.get("liquidity") or {}).get("usd") or 0
+        mcap = p.get("marketCap") or p.get("fdv") or 0
+        if liq < min_liq or (max_mcap and mcap > max_mcap):
+            continue
+        rows.append(p)
+    if mode == "new":
+        rows.sort(key=lambda p: -(p.get("pairCreatedAt") or 0))
+    else:
+        rows.sort(key=lambda p: -((p.get("volume") or {}).get("h1") or 0))
+    rows = rows[:limit]
+    title = {"new": "🆕 Scanner — fresh pairs (latest profiles)",
+             "boosted": "🚀 Scanner — latest boosted",
+             "trending": "🔥 Scanner — trending (top boosted)"}[mode]
+    filt = f"liq ≥ {_fmt_usd(min_liq)}"
+    if max_mcap:
+        filt += f" · mcap ≤ {_fmt_usd(max_mcap)}"
+    if chain:
+        filt += f" · {chain_name(chain)} only"
+    if not rows:
+        return (f"{title}\nNo pairs pass filters ({filt}) right now. "
+                "Try /scan trending, lower min liq (/scan new 100), "
+                "or paste a CA."), MAIN_KB
+    lines = [f"{title} · {filt}"]
+    kb_rows = []
+    for i, p in enumerate(rows):
+        bt = p["baseToken"]
+        liq = (p.get("liquidity") or {}).get("usd") or 0
+        mcap = p.get("marketCap") or p.get("fdv") or 0
         chg = (p.get("priceChange") or {}).get("h1")
+        tx = (p.get("txns") or {}).get("h1") or {}
         rs, _ = rug_score(p)
+        age = _age_str(p)
         lines.append(
-            f"${sym} [{CHAINS[chain]['name']}] ${float(p['priceUsd']):.6g}"
+            f"{i + 1}. ${bt.get('symbol', '?')} [{chain_name(p['chainId'])}] "
+            f"${float(p['priceUsd']):.6g}"
             + (f" 1h {chg:+.0f}%" if chg is not None else "")
-            + f" · liq ${liq:,.0f} · rug {rs}/100 · "
-              f"{' '.join(narrative_tags(sym, p['baseToken'].get('name','')))}\n  {ca}")
-        shown += 1
-    lines.append("Paste a CA → card + Buy buttons. /sniper scan = auto-filter.")
-    return "\n".join(lines)
+            + f" · liq {_fmt_usd(liq)} · mcap {_fmt_usd(mcap)}"
+            + (f" · age {age}" if age else "")
+            + f" · 🟢{tx.get('buys', 0)} 🔴{tx.get('sells', 0)}"
+            + f" · rug {rs}/100\n   {bt['address']}")
+        key = pos_key(p["chainId"], bt["address"])
+        ref = f"#s{i}_{abs(hash(key)) % 10**8}"
+        u.setdefault("cb_refs", {})[ref] = key
+        kb_rows.append([(f"{i + 1}. 🔎 ${bt.get('symbol', '?')} intel",
+                         f"pickref:{ref}"),
+                        (f"🟢 Buy $10", f"buy:10:{ref}")])
+    lines.append("Tap intel for the full card. /scan new|trending|boosted "
+                 "[chain] [minLiq] [maxMcap] · /scan auto on = fresh-pair "
+                 "alerts here.")
+    kb_rows.append([("🆕 Fresh", "scan:new"), ("🔥 Trending", "scan:trending"),
+                    ("🚀 Boosted", "scan:boosted"), ("⬅️ Menu", "m:menu")])
+    return "\n".join(lines), kb(kb_rows)
+
+
+def trending_text(u, limit=8):
+    return scanner(u, "trending", limit=limit)[0]
+
+
+def scan_cmd(u, args):
+    """/scan [new|trending|boosted] [chain] [minLiq] [maxMcap]
+    /scan auto on|off [chain] [minLiq] — fresh-pair alerts.
+    /scan <CA|link|ticker> — intel card for that token."""
+    mode, chain, nums = "trending", None, []
+    for a in args:
+        w = a.lower()
+        if w in ("new", "fresh", "latest"):
+            mode = "new"
+        elif w in ("trending", "top"):
+            mode = "trending"
+        elif w == "boosted":
+            mode = "boosted"
+        elif w in CHAINS or w in CHAIN_ALIASES:
+            chain = resolve_chain_word(w)
+        else:
+            try:
+                nums.append(parse_money(a))
+            except ValueError:
+                return token_card(u, a)
+    return scanner(u, mode, chain=chain,
+                   min_liq=nums[0] if nums else 1000,
+                   max_mcap=nums[1] if len(nums) > 1 else 0)
 
 
 def pair_for(args):
@@ -3073,6 +3427,7 @@ def parse_voice(u, text):
 
 
 FEATURE_COMMANDS = [
+    {"command": "scan", "description": "Scanner + intel: /scan new|trending [chain] [minLiq]"},
     {"command": "trending", "description": "Scanner: trending tokens"},
     {"command": "rug", "description": "Rug/lore/insider score: /rug <CA>"},
     {"command": "chart", "description": "Sparkline chart: /chart <CA>"},
@@ -3090,7 +3445,7 @@ FEATURE_COMMANDS = [
 ]
 
 FEATURES_TEXT = """✦ BX Trader — 40-feature map
-1 /trending scanner · 2 /rug score · 3 /copy demo · 4 /trail /breakeven
+1 /scan + /trending scanner · 2 /rug score · 3 /copy demo · 4 /trail /breakeven
 5 /watch /alert · 6 /equity chart · 7 /leaderboard /badges
 8 /referral /call /scorecard (group-ready) · 9 /lore · 10 /export /report
 11 /sniper rules+scan · 12 /mev /slippage sim · 13 /velocity alerts
@@ -3120,8 +3475,10 @@ def handle_feature(state, chat_id, cmd, args, raw_text):
 
     if cmd in ("/features", "/all"):
         return FEATURES_TEXT, MAIN_KB
-    if cmd in ("/trending", "/scanner", "/newpairs", "/feed"):
-        return trending_text(u), MAIN_KB
+    if cmd in ("/trending", "/scanner", "/feed"):
+        return scanner(u, "trending")
+    if cmd == "/newpairs":
+        return scanner(u, "new")
     if cmd in ("/rug", "/lore", "/narrative", "/insider", "/cluster",
                "/social", "/honeypot", "/news", "/airdrop", "/migration"):
         p, _, _ = pair_for(args)
@@ -4326,6 +4683,64 @@ def selftest():
         check("unknown ticker -> clear no-match", "No token found" in t)
     finally:
         search_pairs = _saved_sp
+
+
+    # --- intel card + scanner ---
+    _rich = dict(fake_pair(SOL), fdv=120000, marketCap=100000,
+                 priceChange={"m5": 1.5, "h1": 12.5, "h6": -3.0, "h24": 40.0},
+                 volume={"m5": 100, "h1": 2000, "h6": 9000, "h24": 20000},
+                 txns={"m5": {"buys": 5, "sells": 2},
+                       "h1": {"buys": 100, "sells": 40},
+                       "h6": {"buys": 300, "sells": 200},
+                       "h24": {"buys": 900, "sells": 700}},
+                 quoteToken={"symbol": "SOL"},
+                 pairAddress="PairAddr111",
+                 url="https://dexscreener.com/solana/pairaddr",
+                 info={"websites": [{"url": "https://example.com"}],
+                       "socials": [{"type": "twitter",
+                                    "url": "https://x.com/test"}]})
+    _saved_bp = best_pair
+    best_pair = lambda ca, chain=None: _rich
+    try:
+        t, k = handle_callback(state, chat, f"pick:solana:{SOL}")
+        check("intel card: mcap/fdv/liq ratio/timeframes/socials/links",
+              "MCap $100.00K" in t and "FDV $120.00K" in t
+              and "liq/mcap 50.0%" in t and "m5: +1.5%" in t
+              and "h24: +40.0%" in t and "b/s 2.50" in t
+              and "https://x.com/test" in t and "Pair: PairAddr111" in t
+              and "Ladder:" in t
+              and any(b.get("url", "").startswith("https://dexscreener.com")
+                      for row in k["inline_keyboard"] for b in row)
+              and any(b["callback_data"].startswith("watch:")
+                      for row in k["inline_keyboard"] for b in row))
+        t, k = handle(state, chat, f"/scan {SOL}")
+        check("/scan <CA> -> intel card", "$TEST" in t and "MCap" in t)
+        global fetch_scan_feed
+        _saved_feed = fetch_scan_feed
+        fetch_scan_feed = lambda mode: [("solana", SOL), ("base", EVM)]
+        try:
+            t, k = handle(state, chat, "/scan new solana 1000")
+            check("/scan new chain+liq filter + intel/buy buttons",
+                  "fresh pairs" in t and "$TEST" in t and "rug" in t
+                  and any("intel" in b["text"]
+                          for row in k["inline_keyboard"] for b in row)
+                  and any(b["callback_data"].startswith("buy:10:#s")
+                          for row in k["inline_keyboard"] for b in row))
+            t, k = handle(state, chat, "/scan trending 999999999")
+            check("/scan impossible liq filter -> clear empty",
+                  "No pairs pass filters" in t)
+            t, k = handle_callback(state, chat, "scan:boosted")
+            check("scanner mode button", "boosted" in t.lower())
+        finally:
+            fetch_scan_feed = _saved_feed
+        t, k = handle(state, chat, "/scan auto on solana 5000")
+        check("/scan auto on stores filters",
+              state[str(chat)]["scan_auto"]["on"]
+              and state[str(chat)]["scan_auto"]["chain"] == "solana")
+        t, k = handle(state, chat, "/scan auto off")
+        check("/scan auto off", not state[str(chat)]["scan_auto"]["on"])
+    finally:
+        best_pair = _saved_bp
 
     failed = [n for n, ok in checks if not ok]
     print(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed")
