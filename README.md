@@ -1,9 +1,9 @@
-# BX Demo Trader — paper memecoin bot
+# BX Trader — memecoin trading bot
 
 **Live bot:** https://t.me/bxdemotrader_bot · **Web:** https://bx-demo-trader.vercel.app
 
 Trojan-style demo trading for everyone. Live Solana memecoin prices
-(DexScreener), rug data (RugCheck). **No wallet, no keys, no real funds.**
+(DexScreener), rug data (RugCheck). 
 
 ## Web app — how to use
 1. Set demo balance ($5 / $50 / $100 / $1,000 / custom).
@@ -12,8 +12,8 @@ Trojan-style demo trading for everyone. Live Solana memecoin prices
    RugCheck score. Top-10 over 30% = red flag.
 4. Set amount per trade ($1–$25 presets or custom), check the fill preview
    (price impact + fee % of trade), hit **BUY**.
-5. Positions refresh every 12s. Auto-sell ladder: **50% at 2x, 25% at 5x,
-   stop-loss −50%**, 25% runner. Manual sell 25/50/100% anytime.
+5. Positions refresh every 12s. Auto-sell ladder: **50% at 2x, 20% at 5x,
+   15% at 10x, 10% at 25x, stop-loss −50%**, final 5% moonbag. Manual sell 25/50/100% anytime.
    Auto-sell only runs while the page is open.
 6. Journal + portfolio PnL (realized/unrealized, win rate, fees paid) persist
    in the browser (localStorage). Reset demo wipes everything.
@@ -37,9 +37,10 @@ Base ~$0.05, BSC ~$0.10, Arbitrum ~$0.10 — card warns when fee eats
 Trojan-style inline buttons, positions with Sell 25/50/100% buttons,
 preset amount buttons; Adjust balance presets (+$5/+$25/+$50/+$100/+$500/+$1,000) and ✏️ custom amount ADD to current cash (`/addbalance 37.50`), while `/setbalance 100` separately sets an exact balance.
 Commands: `/start /chains /balance /addbalance /setbalance /setamount /buy <CA> [usd]
-/positions /sell <CA> [pct] /journal /reset`. Auto-sell alerts (50% @ 2x,
-25% @ 5x, SL −50%) pushed to chat, checked every 15s, all chains.
-Selftest: `python3 telegram_bot.py --selftest` (115/115, 2026-12-21).
+/positions /pnl /sell <CA> [pct] /journal /reset`. Auto-sell alerts (50% @ 2x,
+20% @ 5x, 15% @ 10x, 10% @ 25x, 5% moonbag, SL −50%) pushed to chat,
+checked every 15s, all chains.
+Selftest: `python3 telegram_bot.py --selftest` (124/124, 2026-12-21).
 Go-live: BotFather `/newbot` → token via Secure Vault only,
 never chat → assistant writes `.env` (600) → `bash systemd/install.sh`
 (systemd service, run.sh fallback). Dry run: `--selftest`.
@@ -67,6 +68,19 @@ never chat → assistant writes `.env` (600) → `bash systemd/install.sh`
   every sell/TP/SL/limit-fill + profile card on `/profile`. Token,
   entry/exit, %/$, held duration, chain, trader, BX branding.
   Samples in `screenshots/pnl-*.png`, `screenshots/profile-card.png`.
+- On-demand open PnL cards (Rick/Phanes-style, 2026-12-21): `/pnl` sends a
+  card per open position (max 8) + a portfolio total card at live prices,
+  unrealized, STILL OPEN label, auto tier template — nothing is closed.
+  `/pnl total` = total only; `/pnl <CA|SYM>` = one position. Also via
+  📸 PnL Card menu button and per-position 📸 PnL buttons.
+- PnL-card display (2026-12-21): SINGLE choice — 💵 Amount ($+5.77) OR
+  📈 % Percent (+150.0%) OR ✖️ X Multiple (2.50x); only the chosen one
+  shows on card + caption + reply (total/profile $ rows only in Amount).
+  Select buttons under every `/pnl` reply (✅ = showing), or
+  `/pnl amount`, `/pnl pct`, `/pnl x`, `/pnl settings`. Persisted per
+  user; tapping a choice regenerates the same card(s), 📸 Regenerate
+  re-sends at live prices. Sell/TP/SL cards follow the same choice.
+  Bot name: BX Trader.
 - Selftest 38/38. Roadmap: BotFather avatar upload, copy-trading other
   users, trending feed, price-chart sparkline on cards, web-app parity.
 

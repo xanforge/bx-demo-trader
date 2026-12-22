@@ -19,7 +19,8 @@ Commands:
   …or just paste a CA (Solana base58 or EVM 0x…) for a token card.
 
 Auto-sell ladder (checked every 15s, alerts pushed to chat):
-  sell 50% at 2x, 25% at 5x, stop-loss -50%, 25% runner.
+  sell 50% at 2x, 20% at 5x, 15% at 10x, 10% at 25x,
+  stop-loss -50%, final 5% moonbag.
 Fees simulated per chain (see CHAINS) — Ethereum mainnet gas eats
 small clips, the card/buy message shows fee % so that is visible.
 
@@ -824,23 +825,38 @@ def save_state(state):
 
 
 DEFAULT_SETTINGS = {"tp1_mult": 2.0, "tp1_pct": 50.0, "tp2_mult": 5.0,
-                    "tp2_pct": 25.0, "sl_mult": 0.5, "preset": "standard",
+                    "tp2_pct": 20.0, "tp3_mult": 10.0, "tp3_pct": 15.0,
+                    "tp4_mult": 25.0, "tp4_pct": 10.0,
+                    "sl_mult": 0.5, "preset": "standard",
                     "pnl_display": "pct", "pnl_show_amount": False, "pnl_mode": "pct"}
 # Optional presets: amount/trade + auto-sell ladder. Standard ladder is the default for everyone.
 PRESETS = {
     "safe":   {"amount": 1.0,  "tp1_mult": 1.5, "tp1_pct": 50.0,
                "tp2_mult": 3.0, "tp2_pct": 25.0, "sl_mult": 0.7,
+               "tp3_mult": 0, "tp3_pct": 0.0, "tp4_mult": 0, "tp4_pct": 0.0,
                "label": "🛡️ Safe — $1 clips, TP 1.5x/3x, tight −30% SL"},
     "sniper": {"amount": 5.0,  "tp1_mult": 2.0, "tp1_pct": 50.0,
                "tp2_mult": 5.0, "tp2_pct": 25.0, "sl_mult": 0.5,
+               "tp3_mult": 0, "tp3_pct": 0.0, "tp4_mult": 0, "tp4_pct": 0.0,
                "label": "🎯 Sniper — $5 clips, TP 2x/5x, −50% SL"},
     "degen":  {"amount": 10.0, "tp1_mult": 3.0, "tp1_pct": 40.0,
                "tp2_mult": 10.0, "tp2_pct": 30.0, "sl_mult": 0.3,
+               "tp3_mult": 0, "tp3_pct": 0.0, "tp4_mult": 0, "tp4_pct": 0.0,
                "label": "🔥 Degen — $10 clips, TP 3x/10x, loose −70% SL"},
     "whale":  {"amount": 25.0, "tp1_mult": 2.0, "tp1_pct": 60.0,
                "tp2_mult": 4.0, "tp2_pct": 25.0, "sl_mult": 0.6,
+               "tp3_mult": 0, "tp3_pct": 0.0, "tp4_mult": 0, "tp4_pct": 0.0,
                "label": "🐋 Whale — $25 clips, TP 2x/4x, −40% SL"},
 }
+
+
+def ladder_text(s):
+    """Auto-sell ladder summary from settings (skips disabled rungs)."""
+    rungs = [f"{s[f'tp{i}_pct']:.0f}% @ {s[f'tp{i}_mult']:g}x"
+             for i in (1, 2, 3, 4) if s.get(f"tp{i}_pct")]
+    return " · ".join(rungs) + f" · SL {(s['sl_mult'] - 1) * 100:.0f}%"
+
+
 RANKS = [(1000, "🐋 Whale"), (500, "🦈 Shark"), (250, "🎯 Sniper"),
          (150, "🔥 Degen"), (110, "📈 Trader"), (0, "🌱 Rookie")]
 
@@ -873,6 +889,9 @@ def user(state, chat_id):
         u["settings"]["pnl_display"] = u["settings"]["pnl_mode"]
     for k, v in DEFAULT_SETTINGS.items():
         u["settings"].setdefault(k, v)
+    if (u["settings"].get("preset") == "standard"
+            and u["settings"].get("tp2_pct") == 25.0):
+        u["settings"]["tp2_pct"] = 20.0  # extended ladder: 50/20/15/10/5
     # Migrate legacy Solana-only positions (bare CA keys) to chain:CA keys.
     for key in list(u["positions"].keys()):
         if ":" not in key:
@@ -1077,14 +1096,14 @@ def do_buy(u, ca, amt, chain=None):
         ex["avg"] = (ex["avg"] * ex["qty"] + amt) / (ex["qty"] + qty)
         ex["qty"] += qty
         ex["orig"] = ex["qty"]
-        ex["tp1"] = ex["tp2"] = False
+        ex["tp1"] = ex["tp2"] = ex["tp3"] = ex["tp4"] = False
         ex["price"] = price
     else:
         u["positions"][key] = {"sym": sym, "qty": qty, "orig": qty,
                                "avg": fill, "price": price,
                                "chain": chain, "ca": ca,
                                "opened_at": time.time(), "peak": price, "liq_buy": liq,
-                               "tp1": False, "tp2": False,
+                               "tp1": False, "tp2": False, "tp3": False, "tp4": False,
                                "sold_pnl": 0.0, "sold_cost": 0.0,
                                "sold_proceeds": 0.0, "sold_qty": 0.0,
                                "sell_tags": []}
@@ -1102,9 +1121,7 @@ def do_buy(u, ca, amt, chain=None):
             f"Fee ${fee:,.4f} ({fee / amt * 100:.2f}% of trade, "
             f"{CHAINS[chain]['fee_label']}) · "
             f"Liq ${liq:,.0f} · Cash left ${u['cash']:,.2f}\n"
-            f"Auto-sell armed: {s['tp1_pct']:.0f}% @ "
-            f"{s['tp1_mult']:g}x · {s['tp2_pct']:.0f}% @ {s['tp2_mult']:g}x · "
-            f"SL {(s['sl_mult'] - 1) * 100:.0f}%{warn}"), sell_kb(key)
+            f"Auto-sell armed: {ladder_text(s)}{warn}"), sell_kb(key)
 
 
 def rug_extra(chain, ca):
@@ -1287,8 +1304,7 @@ def profile_text(state, chat_id, u):
             f"Open {len(u['positions'])} · Watching {len(u['watchlist'])} · "
             f"Orders {len(u['orders'])}\n"
             f"⚙️ Auto-sell: standard ladder" + (f" ({s['preset']} preset)" if s.get('preset') not in (None,"standard") else "") + f" · ${u['amount']:,.2f}/trade · "
-            f"TP {s['tp1_mult']:g}x/{s['tp2_mult']:g}x · "
-            f"SL {(s['sl_mult'] - 1) * 100:.0f}%")
+            f"{ladder_text(s)}")
 
 
 def queue_profile_card(state, chat_id, u):
@@ -1490,7 +1506,7 @@ def orders_text(u):
 
 
 def presets_text(u):
-    lines = ["⚙️ Optional presets — standard auto-sell ladder (50% @ 2x · 25% @ 5x · SL −50%) applies by default. Tap a preset to change amount + ladder:"]
+    lines = ["⚙️ Optional presets — standard auto-sell ladder (50% @ 2x · 20% @ 5x · 15% @ 10x · 10% @ 25x · 5% moonbag · SL −50%) applies by default. Tap a preset to change amount + ladder:"]
     for name, p in PRESETS.items():
         mark = " ← active" if u["settings"]["preset"] == name else ""
         lines.append(f"{p['label']}{mark}")
@@ -1503,7 +1519,8 @@ def apply_preset(u, name):
     keep = {k: u["settings"][k] for k in ("pnl_display", "pnl_show_amount", "pnl_mode")
             if k in u.get("settings", {})}
     u["settings"] = {k: p[k] for k in
-                     ("tp1_mult", "tp1_pct", "tp2_mult", "tp2_pct", "sl_mult")}
+                     ("tp1_mult", "tp1_pct", "tp2_mult", "tp2_pct",
+                      "tp3_mult", "tp3_pct", "tp4_mult", "tp4_pct", "sl_mult")}
     u["settings"]["preset"] = name
     u["settings"].update(keep)  # PnL-card display choice survives preset changes
     return f"⚙️ Optional preset applied: {p['label']}"
@@ -1736,7 +1753,7 @@ def positions_view(u):
             pass
         mult = pos["price"] / pos["avg"]
         val = pos["qty"] * pos["price"]
-        ladder = ("TP1✓ " if pos["tp1"] else "") + ("TP2✓" if pos["tp2"] else "")
+        ladder = "".join(f"TP{i}✓ " for i in (1, 2, 3, 4) if pos.get(f"tp{i}")).strip()
         lines.append(f"${pos['sym']} [{CHAINS[pos['chain']]['name']}] "
                      f"{mult:.2f}x · value ${val:,.2f} · "
                      f"PnL ${val - pos['avg'] * pos['qty']:+,.2f} {ladder}\n"
@@ -1774,7 +1791,7 @@ HELP = ("✦ BX Trader — multi-chain memecoin trading.\n"
         "/journal — journal card (trades/win rate/PnL/streak) · "
         "/export — trade history CSV\n"
         "/reset — wipe demo\n\n"
-        "Standard auto-sell ladder: 50% @ 2x · 25% @ 5x · SL −50%. "
+        "Standard auto-sell ladder: 50% @ 2x · 20% @ 5x · 15% @ 10x · 10% @ 25x · 5% moonbag · SL −50%. "
         "Presets are optional.\n"
         "Fees simulated per chain.")
 
@@ -2177,21 +2194,18 @@ def auto_sell_loop(state):
                                     f"out at {mult:.2f}x, total PnL ${pnl:+,.2f}. "
                                     f"Cash ${u['cash']:,.2f}")
                     else:
-                        if (not pos["tp1"] and mult >= s["tp1_mult"]
-                                and key in u["positions"]):
-                            pos["tp1"] = True
-                            pnl = do_sell(u, key, pos["orig"] * s["tp1_pct"] / 100,
-                                          price, liq, "TP1")
-                            msgs.append(f"🎯 TP1 {s['tp1_mult']:g}x: ${sym} sold "
-                                        f"{s['tp1_pct']:.0f}%, PnL ${pnl:+,.2f}")
-                        if (key in u["positions"] and not pos["tp2"]
-                                and mult >= s["tp2_mult"]):
-                            pos["tp2"] = True
-                            pnl = do_sell(u, key, pos["orig"] * s["tp2_pct"] / 100,
-                                          price, liq, "TP2")
-                            msgs.append(f"🎯 TP2 {s['tp2_mult']:g}x: ${sym} sold "
-                                        f"{s['tp2_pct']:.0f}%, PnL ${pnl:+,.2f} "
-                                        f"· runner rides")
+                        for i in (1, 2, 3, 4):
+                            if (key in u["positions"] and not pos.get(f"tp{i}")
+                                    and s.get(f"tp{i}_pct")
+                                    and mult >= s[f"tp{i}_mult"]):
+                                pos[f"tp{i}"] = True
+                                pnl = do_sell(u, key,
+                                              pos["orig"] * s[f"tp{i}_pct"] / 100,
+                                              price, liq, f"TP{i}")
+                                tail = " · moonbag rides" if i == 4 else ""
+                                msgs.append(f"🎯 TP{i} {s[f'tp{i}_mult']:g}x: "
+                                            f"${sym} sold {s[f'tp{i}_pct']:.0f}%, "
+                                            f"PnL ${pnl:+,.2f}{tail}")
                     for msg in msgs:
                         changed = True
                         try:
@@ -3181,7 +3195,7 @@ def main():
         ("getMyDescription", "description", "setMyDescription",
          {"description": "Multi-chain memecoin trading for everyone: "
           "Solana, Ethereum, Base, BSC, Arbitrum, TON. Paste a CA to "
-          "trade. Standard auto-sell: 50% @ 2x, 25% @ 5x, SL -50%."}),
+          "trade. Standard auto-sell: 50% @ 2x, 20% @ 5x, 15% @ 10x, 10% @ 25x, 5% moonbag, SL -50%."}),
         ("getMyShortDescription", "short_description",
          "setMyShortDescription",
          {"short_description": "Multi-chain memecoin trading."}),

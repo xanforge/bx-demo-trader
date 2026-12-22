@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>BX Demo Trader — Memecoin Bot</title>
+<title>BX Trader — Memecoin Bot</title>
 <meta name="description" content="Multi-chain memecoin trading bot. No keys, no funds.">
 <style>
 :root{--bg:#0a0a0c;--card:#141418;--card2:#1b1b21;--line:#26262e;--txt:#f2f2f5;--mut:#9a9aa5;--grn:#22c55e;--red:#ef4444;--amb:#f59e0b;--acc:#a3e635;--blue:#38bdf8}
@@ -77,7 +77,7 @@ canvas#spark{width:100%;height:64px;display:block;margin-top:10px}
 <body>
 <header>
   <div class="logo">BX</div>
-  <div><h1>BX Demo Trader</h1><div class="sub">Trojan-style memecoin bot · paper money</div></div>
+  <div><h1>BX Trader</h1><div class="sub">Trojan-style memecoin bot</div></div>
   <span class="badge">DEMO</span>
 </header>
 <main>
@@ -139,7 +139,7 @@ canvas#spark{width:100%;height:64px;display:block;margin-top:10px}
     <label>Slippage tolerance: <span id="slipVal" class="mono"></span></label>
     <input id="slip" type="range" min="1" max="50" step="1" style="padding:0">
     <label style="margin-top:16px">Auto-sell ladder</label>
-    <label class="switch" style="text-transform:none;letter-spacing:0;font-size:14px;color:var(--txt)"><input type="checkbox" id="autoSell"> Sell 50% at 2x · 25% at 5x · stop-loss −50%</label>
+    <label class="switch" style="text-transform:none;letter-spacing:0;font-size:14px;color:var(--txt)"><input type="checkbox" id="autoSell"> Sell 50% at 2x · 20% at 5x · 15% at 10x · 10% at 25x · 5% moonbag · stop-loss −50%</label>
     <div class="small" style="margin-top:7px">Auto-sell checks prices every 12s <b>while this page is open</b>. Close the tab and the ladder sleeps — same honesty rule as any bot.</div>
   </section>
 
@@ -165,7 +165,7 @@ canvas#spark{width:100%;height:64px;display:block;margin-top:10px}
   <section class="card">
     <h2>Danger zone</h2>
     <button id="resetBtn" style="border-color:var(--red);color:var(--red)">Reset demo (wipe everything)</button>
-    <div class="small" style="margin-top:10px">Demo only: no wallet, no keys, no real funds, nothing to steal. Prices: DexScreener public API. Rug data: RugCheck. Superstars don't sparkle, superstars beam. ✦</div>
+    <div class="small" style="margin-top:10px">Prices: DexScreener public API. Rug data: RugCheck. Superstars don't sparkle, superstars beam. ✦</div>
   </section>
 </main>
 <div id="toast"></div>
@@ -318,10 +318,10 @@ function buy(){
   const ex=S.positions[ca];
   if(ex){ // average in, fresh ladder
     ex.avg=(ex.avg*ex.qty+amt)/(ex.qty+qty);ex.qty+=qty;ex.origQty=ex.qty;ex.invested+=amt;
-    ex.tp1=false;ex.tp2=false;ex.price=price;ex.liq=current.liquidity?.usd||0;
+    ex.tp1=false;ex.tp2=false;ex.tp3=false;ex.tp4=false;ex.price=price;ex.liq=current.liquidity?.usd||0;
   }else{
     S.positions[ca]={ca,sym:current.baseToken.symbol,name:current.baseToken.name,qty,origQty:qty,avg:fill,invested:amt,
-      price,liq:current.liquidity?.usd||0,tp1:false,tp2:false,openedAt:Date.now(),realized:0};
+      price,liq:current.liquidity?.usd||0,tp1:false,tp2:false,tp3:false,tp4:false,openedAt:Date.now(),realized:0};
   }
   log("BUY",current.baseToken.symbol,`${fmt$(amt)} @ ${fmtP(fill)} · fee ${fmt$(fee)}`);
   save();renderAll();toast(`✅ Demo bought ${fmt$(amt)} of $${current.baseToken.symbol} @ ${fmtP(fill)}`);
@@ -350,7 +350,9 @@ function checkAutoSell(){
     const mult=pos.price/pos.avg;
     if(mult<=0.5){const pnl=sellQty(pos,pos.qty,pos.price,"SL","🛑 Stop-loss −50% hit");toast(`🛑 SL: $${pos.sym} stopped out, PnL ${fmt$(pnl)}`);changed=true;continue}
     if(!pos.tp1&&mult>=2&&S.positions[ca]){pos.tp1=true;const pnl=sellQty(pos,pos.origQty*0.5,pos.price,"TP","🎯 TP1 2x — sold 50%");toast(`🎯 TP1: $${pos.sym} 2x, banked ${fmt$(pnl)} profit`);changed=true}
-    if(S.positions[ca]&&!pos.tp2&&mult>=5){pos.tp2=true;const pnl=sellQty(pos,pos.origQty*0.25,pos.price,"TP","🎯 TP2 5x — sold 25%");toast(`🎯 TP2: $${pos.sym} 5x, banked ${fmt$(pnl)} profit`);changed=true}
+    if(S.positions[ca]&&!pos.tp2&&mult>=5){pos.tp2=true;const pnl=sellQty(pos,pos.origQty*0.20,pos.price,"TP","🎯 TP2 5x — sold 20%");toast(`🎯 TP2: $${pos.sym} 5x, banked ${fmt$(pnl)} profit`);changed=true}
+    if(S.positions[ca]&&!pos.tp3&&mult>=10){pos.tp3=true;const pnl=sellQty(pos,pos.origQty*0.15,pos.price,"TP","🎯 TP3 10x — sold 15%");toast(`🎯 TP3: $${pos.sym} 10x, banked ${fmt$(pnl)} profit`);changed=true}
+    if(S.positions[ca]&&!pos.tp4&&mult>=25){pos.tp4=true;const pnl=sellQty(pos,pos.origQty*0.10,pos.price,"TP","🎯 TP4 25x — sold 10%, moonbag rides");toast(`🎯 TP4: $${pos.sym} 25x, banked ${fmt$(pnl)} profit`);changed=true}
   }
   if(changed){save();renderAll()}
 }
@@ -377,7 +379,7 @@ function renderAll(){
       <div class="top"><span class="sym">$${esc(p.sym)}</span><span class="mult ${cls(mult-1)}">${mult.toFixed(2)}x</span></div>
       <div class="small">Entry ${fmtP(p.avg)} → now ${fmtP(p.price)} · value <b>${fmt$(val)}</b> · PnL <b class="${cls(pnl)}">${fmt$(pnl)}</b></div>
       <div class="bar"><i style="width:${barW}%"></i></div>
-      <div class="rules"><span>🛑 SL 0.50x</span><b class="${p.tp1?"done":""}">🎯 50% @ 2x</b><b class="${p.tp2?"done":""}">🎯 25% @ 5x</b><span>🚀 25% runner</span></div>
+      <div class="rules"><span>🛑 SL 0.50x</span><b class="${p.tp1?"done":""}">🎯 50% @ 2x</b><b class="${p.tp2?"done":""}">🎯 20% @ 5x</b><b class="${p.tp3?"done":""}">🎯 15% @ 10x</b><b class="${p.tp4?"done":""}">🎯 10% @ 25x</b><span>🚀 5% moonbag</span></div>
       <div class="row" style="margin-top:11px">
         <button onclick="manualSell('${p.ca}',0.25)">Sell 25%</button>
         <button onclick="manualSell('${p.ca}',0.5)">Sell 50%</button>
@@ -480,7 +482,7 @@ document.querySelectorAll("#amtPresets button").forEach(b=>b.onclick=()=>{S.sett
 $("amtCustom").addEventListener("input",e=>{const v=parseFloat(e.target.value);if(v>0){S.settings.amount=v;save();renderAll()}});
 document.querySelectorAll("#feePresets button").forEach(b=>b.onclick=()=>{S.settings.feeSol=+b.dataset.fee;save();renderAll()});
 $("slip").addEventListener("input",e=>{S.settings.slippage=+e.target.value;save();renderAll()});
-$("autoSell").addEventListener("change",e=>{S.settings.autoSell=e.target.checked;save();toast(e.target.checked?"Auto-sell ladder ON: 50%@2x · 25%@5x · SL −50%":"Auto-sell OFF — manual exits only")});
+$("autoSell").addEventListener("change",e=>{S.settings.autoSell=e.target.checked;save();toast(e.target.checked?"Auto-sell ladder ON: 50%@2x · 20%@5x · 15%@10x · 10%@25x · 5% moonbag · SL −50%":"Auto-sell OFF — manual exits only")});
 $("resetBtn").onclick=()=>{if(confirm("Wipe demo balance, positions and journal?")){
   S={cash:100,startCash:100,positions:{},journal:[],realized:0,fees:0,wins:0,losses:0,settings:S.settings};
   save();renderAll();toast("Demo reset to $100")}};
