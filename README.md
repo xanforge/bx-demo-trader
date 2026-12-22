@@ -26,13 +26,19 @@ Trojan-style demo trading for everyone. Live Solana memecoin prices
 
 ## Telegram bot (multi-chain demo) — see DEPLOY.md
 `telegram_bot.py` — Python standard library only, no pip installs.
-**Chains: Solana · Ethereum · Base · BSC · Arbitrum.** Paste any CA
-(Solana base58 or EVM `0x…`) → chain auto-detects via DexScreener
-(highest-liquidity pair wins; force with `/buy base <CA> 10`) → token
-card with rug panel (liquidity/age/txns warnings + RugCheck on Solana,
-GoPlus taxes/honeypot/holders on EVM) + Buy $1/$5/$10 buttons.
+**Chains: every chain DexScreener indexes** — Solana, Ethereum, Base,
+BSC, Arbitrum, TON, Polygon, Avalanche, Optimism, Linea, Scroll, Blast,
+zkSync, Mantle, Celo, Fantom/Sonic, Cronos, Gnosis, PulseChain, Sui,
+Aptos, Tron, Near, Sei, Injective, Cosmos chains, Bitcoin/Runes, and
+any chain added later (generic name/fee fallback, no code change needed).
+Paste any CA (EVM `0x…`, Solana base58, TON, Sui/Aptos coin type, Tron,
+Near, bech32, …) or a pair address → chain auto-detects from the
+address + DexScreener lookup; same address on several chains shows a
+picker with liquidity/mcap per chain (force with `/buy polygon <CA> 10`)
+→ token card with rug panel (liquidity/age/txns warnings + RugCheck on
+Solana, GoPlus taxes/honeypot/holders on EVM) + Buy $1/$5/$10 buttons.
 Fees simulated per chain: Solana 0.0001 SOL, Ethereum ~$1.50 gas,
-Base ~$0.05, BSC ~$0.10, Arbitrum ~$0.10 — card warns when fee eats
+Tron ~$0.50, most L2s/alt-L1s $0.02–$0.10 — card warns when fee eats
 >5% of the clip (mainnet vs small capital).
 Trojan-style inline buttons, positions with Sell 25/50/100% buttons,
 preset amount buttons; Adjust balance presets (+$5/+$25/+$50/+$100/+$500/+$1,000) and ✏️ custom amount ADD to current cash (`/addbalance 37.50`), while `/setbalance 100` separately sets an exact balance.

@@ -2,10 +2,12 @@
 """
 BX Trader — Telegram bot (Trojan-style, multi-chain).
 
-Multi-chain memecoin trading on:
-  Solana · Ethereum · Base · BSC · Arbitrum · TON
-Paste a CA — chain auto-detected from DexScreener pairs (highest-liquidity
-pair among supported chains; force one with /buy base <CA>).
+Multi-chain memecoin trading on every chain DexScreener indexes
+(Solana, Ethereum, Base, BSC, Arbitrum, TON, Polygon, Avalanche,
+Optimism, Sui, Tron, Near, Sei, … and any chain added later).
+Paste a CA — chain auto-detected from the address + DexScreener lookup;
+same address on several chains shows a picker (liquidity/mcap per chain).
+Force one with /buy base <CA>.
 State is a local JSON file per chat.
 
 Token: Secure Vault surrogate (custom.telegram-bot) first, then
@@ -16,7 +18,7 @@ Commands:
   /start  /chains  /balance  /addbalance 25  /setbalance 100  /setamount 5
   /buy <CA> [usd]  /buy <chain> <CA> [usd]
   /positions  /sell <CA> [pct]  /journal  /reset
-  …or just paste a CA (Solana base58 or EVM 0x…) for a token card.
+  …or just paste any CA (EVM 0x…, Solana, TON, Sui, Tron, …) for a token card.
 
 Auto-sell ladder (checked every 15s, alerts pushed to chat):
   sell 50% at 2x, 20% at 5x, 15% at 10x, 10% at 25x,
@@ -38,6 +40,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -104,32 +107,124 @@ RUG_FETCH = True          # external rug APIs; selftest turns this off
 
 # chainId (DexScreener) -> display + simulated fee per trade.
 # Solana fee is dynamic: 0.0001 SOL at live SOL price (low priority).
-CHAINS = {
-    "solana":   {"name": "Solana",   "fee_usd": None, "fee_label": "0.0001 SOL"},
-    "ethereum": {"name": "Ethereum", "fee_usd": 1.50, "fee_label": "~$1.50 gas"},
-    "base":     {"name": "Base",     "fee_usd": 0.05, "fee_label": "~$0.05 gas"},
-    "bsc":      {"name": "BSC",      "fee_usd": 0.10, "fee_label": "~$0.10 gas"},
-    "arbitrum": {"name": "Arbitrum", "fee_usd": 0.10, "fee_label": "~$0.10 gas"},
-    "ton":      {"name": "TON",      "fee_usd": 0.05, "fee_label": "~$0.05 gas"},
-}
-CHAIN_ALIASES = {"sol": "solana", "eth": "ethereum", "ethereum": "ethereum",
-                 "base": "base", "bsc": "bsc", "bnb": "bsc",
-                 "arb": "arbitrum", "arbitrum": "arbitrum", "solana": "solana", "ton": "ton"}
-GOPLUS_CHAIN_ID = {"ethereum": "1", "bsc": "56", "base": "8453",
-                   "arbitrum": "42161"}
+# ANY chain DexScreener returns is accepted: unknown/future chainIds get a
+# generic name + estimated fee via ChainMap.__missing__, never a rejection.
+def _c(name, fee):
+    return {"name": name, "fee_usd": fee, "fee_label": f"~${fee:.2f} gas"}
 
-SOL_CA_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
-EVM_CA_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
-TON_CA_RE = re.compile(r"^(EQ|UQ)[A-Za-z0-9_-]{46}$")
-_lock = threading.Lock()
+
+class ChainMap(dict):
+    def __missing__(self, cid):
+        name = str(cid).replace("-", " ").replace("_", " ").title()
+        return {"name": name, "fee_usd": 0.10, "fee_label": "~$0.10 gas (est.)"}
+
+
+CHAINS = ChainMap({
+    "solana":   {"name": "Solana",   "fee_usd": None, "fee_label": "0.0001 SOL"},
+    "ethereum": _c("Ethereum", 1.50), "base": _c("Base", 0.05),
+    "bsc": _c("BSC", 0.10), "arbitrum": _c("Arbitrum", 0.10),
+    "ton": _c("TON", 0.05), "polygon": _c("Polygon", 0.05),
+    "avalanche": _c("Avalanche", 0.10), "optimism": _c("Optimism", 0.05),
+    "linea": _c("Linea", 0.05), "scroll": _c("Scroll", 0.05),
+    "blast": _c("Blast", 0.05), "zksync": _c("zkSync Era", 0.05),
+    "mantle": _c("Mantle", 0.05), "celo": _c("Celo", 0.02),
+    "fantom": _c("Fantom", 0.05), "sonic": _c("Sonic", 0.05),
+    "cronos": _c("Cronos", 0.10), "gnosis": _c("Gnosis", 0.02),
+    "pulsechain": _c("PulseChain", 0.05), "sui": _c("Sui", 0.02),
+    "aptos": _c("Aptos", 0.02), "tron": _c("Tron", 0.50),
+    "near": _c("Near", 0.02), "sei": _c("Sei", 0.02),
+    "injective": _c("Injective", 0.02), "osmosis": _c("Osmosis", 0.02),
+    "cosmos": _c("Cosmos", 0.02), "bitcoin": _c("Bitcoin", 1.00),
+    "runes": _c("Bitcoin Runes", 1.00), "cardano": _c("Cardano", 0.10),
+    "xrp": _c("XRP Ledger", 0.02), "algorand": _c("Algorand", 0.02),
+    "hedera": _c("Hedera", 0.02), "stellar": _c("Stellar", 0.02),
+    "dogechain": _c("Dogechain", 0.05), "kava": _c("Kava", 0.05),
+    "metis": _c("Metis", 0.05), "moonbeam": _c("Moonbeam", 0.05),
+    "moonriver": _c("Moonriver", 0.05), "aurora": _c("Aurora", 0.05),
+    "harmony": _c("Harmony", 0.02), "celestia": _c("Celestia", 0.02),
+    "abstract": _c("Abstract", 0.05), "berachain": _c("Berachain", 0.05),
+    "unichain": _c("Unichain", 0.05), "worldchain": _c("World Chain", 0.05),
+    "ink": _c("Ink", 0.05), "soneium": _c("Soneium", 0.05),
+    "taiko": _c("Taiko", 0.05), "mode": _c("Mode", 0.05),
+    "manta": _c("Manta", 0.05), "opbnb": _c("opBNB", 0.02),
+    "zora": _c("Zora", 0.05), "degen": _c("Degen Chain", 0.02),
+    "apechain": _c("ApeChain", 0.05), "ronin": _c("Ronin", 0.05),
+    "flow": _c("Flow", 0.05), "rootstock": _c("Rootstock", 0.50),
+    "bsquared": _c("B² Network", 0.10), "merlin": _c("Merlin", 0.10),
+    "bitlayer": _c("Bitlayer", 0.10), "core": _c("Core", 0.05),
+    "flare": _c("Flare", 0.05), "saga": _c("Saga", 0.02),
+    "xai": _c("Xai", 0.05), "beam": _c("Beam", 0.05),
+    "immutable": _c("Immutable", 0.05), "megaeth": _c("MegaETH", 0.05),
+    "monad": _c("Monad", 0.05), "hyperevm": _c("HyperEVM", 0.05),
+    "hyperliquid": _c("Hyperliquid", 0.05), "plasma": _c("Plasma", 0.05),
+    "stable": _c("Stable", 0.05), "arc": _c("Arc", 0.05),
+    "robinhood": _c("Robinhood Chain", 0.05),
+})
+# Aliases for forcing a chain (/buy <alias> <CA>); any DexScreener chainId
+# itself also works as the force word.
+CHAIN_ALIASES = {"sol": "solana", "eth": "ethereum", "bnb": "bsc",
+                 "arb": "arbitrum", "matic": "polygon", "pol": "polygon",
+                 "avax": "avalanche", "op": "optimism", "ftm": "fantom",
+                 "cro": "cronos", "trx": "tron", "inj": "injective",
+                 "osmo": "osmosis", "btc": "bitcoin", "ada": "cardano",
+                 "algo": "algorand", "xlm": "stellar", "hbar": "hedera",
+                 "zk": "zksync", "era": "zksync", "pls": "pulsechain",
+                 "xdai": "gnosis", "bera": "berachain"}
+GOPLUS_CHAIN_ID = {"ethereum": "1", "bsc": "56", "base": "8453",
+                   "arbitrum": "42161", "polygon": "137",
+                   "avalanche": "43114", "optimism": "10", "linea": "59144",
+                   "scroll": "534352", "blast": "81457", "zksync": "324",
+                   "mantle": "5000", "celo": "42220", "fantom": "250",
+                   "cronos": "25", "gnosis": "100", "pulsechain": "369",
+                   "kava": "2222", "metis": "1088", "moonbeam": "1284",
+                   "aurora": "1313161554", "harmony": "1666600000",
+                   "opbnb": "204", "core": "1116", "flare": "14",
+                   "ronin": "2020", "rootstock": "30", "sonic": "146",
+                   "berachain": "80094", "abstract": "2741",
+                   "unichain": "130", "worldchain": "480", "ink": "57073",
+                   "taiko": "167000", "manta": "169", "mode": "34443"}
+
+# Address families (auto-detect starts here; DexScreener confirms chain):
+SOL_CA_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")          # Solana
+EVM_CA_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")                    # EVM chains
+MOVE_CA_RE = re.compile(                                          # Sui/Aptos
+    r"^0x[0-9a-fA-F]{1,64}(::[A-Za-z_][A-Za-z0-9_]*::[A-Za-z0-9_]+)?$")
+TON_CA_RE = re.compile(r"^(EQ|UQ|kQ|0Q)[A-Za-z0-9_-]{46}$")      # TON
+TRON_CA_RE = re.compile(r"^T[1-9A-HJ-NP-Za-km-z]{33}$")           # Tron
+NEAR_CA_RE = re.compile(r"^([a-z0-9_-]+\.)+(near|tg)$|^[0-9a-f]{64}$")
+BECH32_CA_RE = re.compile(                                        # Sei/Inj/Cosmos…
+    r"^[a-z]{2,12}1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{38,58}$")
+BTC_CA_RE = re.compile(r"^(bc1[a-z0-9]{25,62}|[13][1-9A-HJ-NP-Za-km-z]{25,34})$")
+XRP_CA_RE = re.compile(r"^r[1-9A-HJ-NP-Za-km-z]{24,34}$")
+CARDANO_CA_RE = re.compile(r"^addr1[a-z0-9]{50,110}$")
+ALGO_CA_RE = re.compile(r"^[A-Z2-7]{58}$")
+_CA_RES = (EVM_CA_RE, MOVE_CA_RE, TON_CA_RE, TRON_CA_RE, NEAR_CA_RE,
+           BECH32_CA_RE, BTC_CA_RE, XRP_CA_RE, CARDANO_CA_RE, ALGO_CA_RE,
+           SOL_CA_RE)
 
 
 def is_ca(s):
-    return bool(SOL_CA_RE.match(s) or EVM_CA_RE.match(s) or TON_CA_RE.match(s))
+    return any(r.match(s) for r in _CA_RES)
 
 
 def norm_ca(chain, ca):
-    return ca.lower() if chain not in ("solana", "ton") else ca
+    # Only plain EVM addresses are case-insensitive. Solana/Tron base58,
+    # TON, bech32 and Sui/Aptos module paths are case-sensitive — keep exact.
+    return ca.lower() if EVM_CA_RE.match(ca) else ca
+
+
+def chain_name(cid):
+    return CHAINS[cid]["name"]
+
+
+def is_chain_key(s):
+    """'chain:CA' position key (CA itself may contain :: on Sui/Aptos)."""
+    head, sep, rest = s.partition(":")
+    return bool(sep and rest
+                and re.fullmatch(r"[a-z][a-z0-9_-]{1,29}", head))
+
+
+_lock = threading.Lock()
 
 
 def pos_key(chain, ca):
@@ -148,6 +243,7 @@ def _is_transient(e):
     if isinstance(e, urllib.error.HTTPError):
         return e.code == 429 or e.code >= 500
     return isinstance(e, (http.client.RemoteDisconnected,
+                          http.client.IncompleteRead,
                           ConnectionResetError, ConnectionAbortedError,
                           BrokenPipeError, TimeoutError, ssl.SSLError,
                           urllib.error.URLError))
@@ -227,19 +323,27 @@ SETBAL_KB = kb([
 ])
 
 
+def _cb_key(key, prefix):
+    """Callback-safe key: long coin types (Sui/Aptos) use @last, resolved
+    from the user's last card/buy key (Telegram caps callback_data at 64B)."""
+    return key if len(f"{prefix}:{key}".encode()) <= 64 else "@last"
+
+
 def buy_kb(key):
+    k = _cb_key(key, "buy:10")
     return kb([
-        [("🟢 Buy $1", f"buy:1:{key}"), ("🟢 Buy $5", f"buy:5:{key}"),
-         ("🟢 Buy $10", f"buy:10:{key}")],
-        [("🔄 Refresh", f"card:{key}"), ("📊 Positions", "m:positions")],
+        [("🟢 Buy $1", f"buy:1:{k}"), ("🟢 Buy $5", f"buy:5:{k}"),
+         ("🟢 Buy $10", f"buy:10:{k}")],
+        [("🔄 Refresh", f"card:{k}"), ("📊 Positions", "m:positions")],
     ])
 
 
 def sell_kb(key):
+    k = _cb_key(key, "sell:100")
     return kb([
-        [("🔴 Sell 25%", f"sell:25:{key}"), ("🔴 Sell 50%", f"sell:50:{key}"),
-         ("🔴 Sell 100%", f"sell:100:{key}")],
-        [("📸 PnL Card", f"pnl:{key}"), ("📊 Positions", "m:positions")],
+        [("🔴 Sell 25%", f"sell:25:{k}"), ("🔴 Sell 50%", f"sell:50:{k}"),
+         ("🔴 Sell 100%", f"sell:100:{k}")],
+        [("📸 PnL Card", f"pnl:{k}"), ("📊 Positions", "m:positions")],
         [("⬅️ Menu", "m:menu")],
     ])
 
@@ -902,27 +1006,97 @@ def user(state, chat_id):
     return u
 
 
-def best_pair(ca, chain=None):
-    """Highest-liquidity DexScreener pair for CA on supported chains.
+def _addr_eq(a, b):
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    # Hex addresses (EVM/Sui/Aptos account part) compare case-insensitively;
+    # base58/bech32 are case-sensitive and already handled by exact match.
+    return a.lower() == b.lower() and a[:2].lower() == "0x"
 
-    chain=None auto-detects across Solana/Ethereum/Base/BSC/Arbitrum/TON/TON —
-    an EVM address can exist on several chains, liquidity decides.
-    """
-    d = http_json(f"{DEX}/latest/dex/tokens/{ca}")
+
+def _fetch_pairs(ca):
+    """All DexScreener pairs for a token CA on ANY chain. Falls back to
+    search so a pasted pair/pool address also resolves to its token."""
+    q = urllib.parse.quote(ca, safe="")
     pairs = []
-    for p in (d.get("pairs") or []):
+    try:
+        d = http_json(f"{DEX}/latest/dex/tokens/{q}")
+        pairs = d.get("pairs") or []
+    except Exception:
+        pairs = []
+    out = [p for p in pairs if p.get("priceUsd")
+           and _addr_eq((p.get("baseToken") or {}).get("address", ""), ca)]
+    if not out:
+        try:
+            d = http_json(f"{DEX}/latest/dex/search?q={q}")
+            out = [p for p in (d.get("pairs") or []) if p.get("priceUsd")
+                   and (_addr_eq((p.get("baseToken") or {}).get("address", ""), ca)
+                        or _addr_eq(p.get("pairAddress", ""), ca))]
+        except Exception:
+            pass
+    return out
+
+
+def chain_candidates(ca):
+    """[(chainId, best_pair)] per chain, highest liquidity first.
+    Auto-detection: address format narrows the family, DexScreener
+    lookup across every indexed chain decides the actual chain."""
+    best = {}
+    for p in _fetch_pairs(ca):
         cid = p.get("chainId")
-        if cid not in CHAINS or (chain and cid != chain):
+        if not cid:
             continue
-        if not p.get("priceUsd"):
-            continue
-        base = (p.get("baseToken") or {}).get("address", "")
-        if base.lower() != ca.lower():
-            continue
-        pairs.append(p)
-    if not pairs:
-        return None
-    return max(pairs, key=lambda p: (p.get("liquidity") or {}).get("usd") or 0)
+        liq = (p.get("liquidity") or {}).get("usd") or 0
+        if cid not in best or liq > ((best[cid].get("liquidity") or {})
+                                     .get("usd") or 0):
+            best[cid] = p
+    return sorted(best.items(),
+                  key=lambda kv: -((kv[1].get("liquidity") or {})
+                                   .get("usd") or 0))
+
+
+def best_pair(ca, chain=None):
+    """Highest-liquidity DexScreener pair for CA on any chain.
+    chain=None auto-detects; chain=<chainId> forces that chain."""
+    cands = chain_candidates(ca)
+    if chain:
+        cands = [(c, p) for c, p in cands if c == chain]
+    return cands[0][1] if cands else None
+
+
+def multi_chain(cands):
+    """Picker-worthy: same address live on 2+ chains with real liquidity."""
+    return len([1 for _, p in cands
+                if ((p.get("liquidity") or {}).get("usd") or 0) >= 500]) > 1
+
+
+def chain_picker(ca, cands):
+    """Disambiguation picker: same CA on multiple chains."""
+    sym = cands[0][1]["baseToken"].get("symbol", "?")
+    lines = [f"⛓️ ${sym} exists on {len(cands)} chains — pick one:"]
+    rows = []
+    for cid, p in cands[:6]:
+        liq = (p.get("liquidity") or {}).get("usd") or 0
+        mcap = p.get("marketCap") or p.get("fdv") or 0
+        lines.append(f"• {chain_name(cid)} — Liq ${liq:,.0f} · "
+                     f"MCap ${mcap:,.0f} · ${float(p['priceUsd']):.6g}")
+        rows.append([(f"⛓️ {chain_name(cid)} · Liq ${liq:,.0f}",
+                      f"pick:{cid}:{ca}")])
+    rows.append([("⬅️ Menu", "m:menu")])
+    return "\n".join(lines), kb(rows)
+
+
+def resolve_chain_word(word):
+    """Force-chain word -> chainId: alias, known chain, or any plausible
+    DexScreener chainId (future chains work without a code change)."""
+    w = word.lower()
+    if w in CHAIN_ALIASES:
+        return CHAIN_ALIASES[w]
+    if w in CHAINS or re.fullmatch(r"[a-z][a-z0-9_-]{1,29}", w):
+        return w
+    return None
 
 
 _sol = {"price": 150.0, "t": 0.0}
@@ -957,6 +1131,9 @@ def log(u, text):
 
 def resolve(u, ref):
     """Position key from a key, a bare CA, or None."""
+    if ref in u["positions"]:
+        return ref
+    ref = u.get("cb_refs", {}).get(ref, ref)
     if ref in u["positions"]:
         return ref
     for key, pos in u["positions"].items():
@@ -1067,16 +1244,24 @@ def do_sell(u, key, qty, price, liq, tag):
 
 def do_buy(u, ca, amt, chain=None):
     """Returns (text, keyboard). ca may be a bare CA or a chain:CA key."""
-    if ":" in ca and split_key(ca)[0] in CHAINS:
+    if is_chain_key(ca):
         chain, ca = split_key(ca)
-    p = best_pair(ca, chain=chain)
+    if chain:
+        p = best_pair(ca, chain=chain)
+    else:
+        cands = chain_candidates(ca)
+        if multi_chain(cands):
+            return chain_picker(ca, cands)
+        p = cands[0][1] if cands else None
     if not p:
-        where = f" on {CHAINS[chain]['name']}" if chain else \
-            " on Solana/Ethereum/Base/BSC/Arbitrum/TON/TON"
-        return f"No pair found for that CA{where}.", MAIN_KB
+        where = f" on {chain_name(chain)}" if chain else \
+            " on any DexScreener chain"
+        return f"No pair found for that CA{where}. Check the address, " \
+               "or it may not be indexed yet.", MAIN_KB
     chain = p["chainId"]
     ca = norm_ca(chain, p["baseToken"]["address"])
     key = pos_key(chain, ca)
+    u["last_key"] = key
     fee = fee_usd(chain)
     if amt <= 0:
         return "Amount must be above $0.", MAIN_KB
@@ -1168,16 +1353,24 @@ def rug_extra(chain, ca):
 
 
 def token_card(u, ca, chain=None):
-    if ":" in ca and split_key(ca)[0] in CHAINS:
+    if is_chain_key(ca):
         chain, ca = split_key(ca)
-    p = best_pair(ca, chain=chain)
+    if chain:
+        p = best_pair(ca, chain=chain)
+    else:
+        cands = chain_candidates(ca)
+        if multi_chain(cands):
+            return chain_picker(ca, cands)
+        p = cands[0][1] if cands else None
     if not p:
-        where = f" on {CHAINS[chain]['name']}" if chain else \
-            " on Solana/Ethereum/Base/BSC/Arbitrum/TON/TON"
-        return f"No pair found for that CA{where}.", MAIN_KB
+        where = f" on {chain_name(chain)}" if chain else \
+            " on any DexScreener chain"
+        return f"No pair found for that CA{where}. Check the address, " \
+               "or it may not be indexed yet.", MAIN_KB
     chain = p["chainId"]
     ca = norm_ca(chain, p["baseToken"]["address"])
     key = pos_key(chain, ca)
+    u["last_key"] = key
     price = float(p["priceUsd"])
     liq = (p.get("liquidity") or {}).get("usd") or 0
     mcap = p.get("marketCap") or p.get("fdv") or 0
@@ -1224,14 +1417,17 @@ def token_card(u, ca, chain=None):
 
 
 def chains_text():
-    lines = ["⛓️ Supported chains — paste any CA, chain auto-detects:"]
-    for cid, c in CHAINS.items():
-        lines.append(f"• {c['name']} — fee {c['fee_label']}/trade")
-    lines.append("\nEVM address on several chains? Highest-liquidity pair "
-                 "wins. Force one: /buy base <CA> 10")
-    lines.append("Ethereum mainnet gas eats small clips — Base/BSC/Arbitrum/TON/"
-                 "Solana suit $1–$10 demo trades.")
-    return "\n".join(lines)
+    names = ", ".join(c["name"] for c in CHAINS.values())
+    return ("⛓️ Every chain DexScreener indexes is supported — paste any "
+            "CA and the chain auto-detects. Same address on several "
+            "chains? You get a picker with liquidity/mcap per chain.\n\n"
+            f"Known chains ({len(CHAINS)}): {names}.\n"
+            "New chains DexScreener adds work automatically "
+            "(~$0.10 est. fee until priced in).\n\n"
+            "Fees/trade: Solana 0.0001 SOL · Ethereum ~$1.50 · Tron ~$0.50 · "
+            "most L2s/alt-L1s $0.02–$0.10. Force a chain: /buy polygon <CA> 10\n"
+            "Ethereum mainnet gas eats small clips — L2s/Solana suit "
+            "$1–$10 demo trades.")
 
 
 def balance_text(u):
@@ -1758,18 +1954,23 @@ def positions_view(u):
                      f"{mult:.2f}x · value ${val:,.2f} · "
                      f"PnL ${val - pos['avg'] * pos['qty']:+,.2f} {ladder}\n"
                      f"  {pos['ca']}")
-        rows.append([(f"🔴 ${pos['sym']} 25%", f"sell:25:{key}"),
-                     ("50%", f"sell:50:{key}"),
-                     ("100%", f"sell:100:{key}"),
-                     ("📸 PnL", f"pnl:{key}")])
+        k = _cb_key(key, "sell:100")
+        if k == "@last":
+            u.setdefault("cb_refs", {})[key] = key
+            k = "#" + str(abs(hash(key)) % 10**8)
+            u["cb_refs"][k] = key
+        rows.append([(f"🔴 ${pos['sym']} 25%", f"sell:25:{k}"),
+                     ("50%", f"sell:50:{k}"),
+                     ("100%", f"sell:100:{k}"),
+                     ("📸 PnL", f"pnl:{k}")])
     rows.append([("📸 PnL cards (all + total)", "m:pnl"),
                  ("🔄 Refresh", "m:positions"), ("⬅️ Menu", "m:menu")])
     return "📊 Positions\n" + "\n".join(lines), kb(rows)
 
 
 HELP = ("✦ BX Trader — multi-chain memecoin trading.\n"
-        "⛓️ Solana · Ethereum · Base · BSC · Arbitrum · TON\n\n"
-        "Paste any CA (Solana or 0x…) → chain auto-detects, token card + "
+        "⛓️ Every DexScreener chain: Solana, Ethereum, Base, BSC, Arbitrum, TON, Polygon, Avalanche, Sui, Tron, Near + more\n\n"
+        "Paste any CA → chain auto-detects (picker if on several chains), token card + "
         "Buy buttons.\n"
         "/profile — rank, win rate, streak, PnL\n"
         "/leaderboard — demo equity board\n"
@@ -1874,8 +2075,8 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         if not args:
             return "Paste a CA, or /buy <CA> [usd].", MAIN_KB
         chain = None
-        if args[0].lower() in CHAIN_ALIASES and len(args) > 1:
-            chain, args = CHAIN_ALIASES[args[0].lower()], args[1:]
+        if len(args) > 1 and is_ca(args[1]) and not is_ca(args[0]):
+            chain, args = resolve_chain_word(args[0]), args[1:]
         try:
             amt = float(args[1]) if len(args) > 1 else u["amount"]
         except ValueError:
@@ -1913,8 +2114,8 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         if not args:
             return watchlist_text(u), MAIN_KB
         chain = None
-        if args[0].lower() in CHAIN_ALIASES and len(args) > 1:
-            chain, args = CHAIN_ALIASES[args[0].lower()], args[1:]
+        if len(args) > 1 and is_ca(args[1]) and not is_ca(args[0]):
+            chain, args = resolve_chain_word(args[0]), args[1:]
         p = best_pair(args[0], chain=chain)
         if not p:
             return "No pair found for that CA on supported chains.", MAIN_KB
@@ -2080,7 +2281,11 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
     if data == "m:pnl":
         return queue_pnl_cards(u)
     if data.startswith("pnl:"):
-        return queue_pnl_cards(u, data[4:])
+        ref = data[4:]
+        if ref == "@last":
+            ref = u.get("last_key")
+        ref = u.get("cb_refs", {}).get(ref, ref)
+        return queue_pnl_cards(u, ref)
     if data == "m:amount":
         return "🎯 Pick amount per trade:", AMOUNT_KB
     if data in ("m:adjustbal", "m:setbal"):  # m:setbal = old menu button
@@ -2117,13 +2322,21 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
     if data.startswith("balset:"):
         u["cash"] = u["start"] = float(data[7:])
         return f"🏦 Demo cash set to ${u['cash']:,.2f}\nPaste a CA to trade.", MAIN_KB
+    if data.startswith("pick:"):
+        _, cid, ca = data.split(":", 2)
+        return token_card(u, ca, chain=cid)
     if data.startswith("card:"):
-        return token_card(u, data[5:])
+        ref = data[5:]
+        return token_card(u, u.get("last_key", "") if ref == "@last" else ref)
     if data.startswith("buy:"):
         _, amt, key = data.split(":", 2)
+        if key == "@last":
+            key = u.get("last_key", "")
         return do_buy(u, key, float(amt))
     if data.startswith("sell:"):
         _, pct, key = data.split(":", 2)
+        if key == "@last":
+            key = u.get("last_key", "")
         return do_sell_cmd(u, key, float(pct))
     return HELP, MAIN_KB
 
@@ -2420,7 +2633,7 @@ def fetch_trending():
     try:
         boosts = http_json(f"{DEX}/token-boosts/top/v1", timeout=10)
         for b in (boosts if isinstance(boosts, list) else [])[:30]:
-            if b.get("chainId") in CHAINS and b.get("tokenAddress"):
+            if b.get("chainId") and b.get("tokenAddress"):
                 out.append((b["chainId"], b["tokenAddress"]))
     except Exception:
         pass
@@ -2459,8 +2672,8 @@ def trending_text(u, limit=8):
 
 def pair_for(args):
     chain = None
-    if args and args[0].lower() in CHAIN_ALIASES and len(args) > 1:
-        chain, args = CHAIN_ALIASES[args[0].lower()], args[1:]
+    if args and len(args) > 1 and is_ca(args[1]) and not is_ca(args[0]):
+        chain, args = resolve_chain_word(args[0]), args[1:]
     if not args:
         return None, None, []
     return best_pair(args[0], chain=chain), chain, args
@@ -3194,7 +3407,7 @@ def main():
          {"name": "BX Trader — Multi-Chain Trading"}),
         ("getMyDescription", "description", "setMyDescription",
          {"description": "Multi-chain memecoin trading for everyone: "
-          "Solana, Ethereum, Base, BSC, Arbitrum, TON. Paste a CA to "
+          "every DexScreener chain. Paste any CA, chain auto-detects. "
           "trade. Standard auto-sell: 50% @ 2x, 20% @ 5x, 15% @ 10x, 10% @ 25x, 5% moonbag, SL -50%."}),
         ("getMyShortDescription", "short_description",
          "setMyShortDescription",
@@ -3233,7 +3446,7 @@ def main():
 # ---------- Dry-run selftest (no token, no network) ----------
 
 def selftest():
-    global best_pair, sol_usd, RUG_FETCH
+    global best_pair, chain_candidates, sol_usd, RUG_FETCH
     RUG_FETCH = False
     SOL = "So11111111111111111111111111111111111111112"
     EVM = "0x" + "ab" * 20
@@ -3253,6 +3466,7 @@ def selftest():
                               "name": "Test Coin"}}
 
     best_pair = fake_pair
+    chain_candidates = lambda ca: [(fake_pair(ca)["chainId"], fake_pair(ca))]
     sol_usd = lambda: 150.0
     state, chat = {}, 999
     checks = []
@@ -3619,6 +3833,34 @@ def selftest():
     t, k = handle(state, chat, "/reset")
     check("/reset", state[str(chat)]["cash"] == 100
           and not state[str(chat)]["positions"])
+    # --- all-chain auto-detect: address families, picker, unknown chain
+    check("is_ca Tron/Sui/Near/bech32/BTC",
+          is_ca("TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t")
+          and is_ca("0x" + "ab" * 32 + "::deep::DEEP")
+          and is_ca("wrap.near")
+          and is_ca("sei1" + "q" * 38)
+          and is_ca("bc1q" + "x" * 38)
+          and not is_ca("hello"))
+    check("unknown future chain generic name+fee",
+          CHAINS["somefuturechain"]["name"] == "Somefuturechain"
+          and fee_usd("somefuturechain") == 0.10)
+    _multi = [("polygon", dict(fake_pair(EVM, "polygon"),
+                               liquidity={"usd": 90000})),
+              ("base", dict(fake_pair(EVM, "base"),
+                            liquidity={"usd": 20000}))]
+    _saved_cc = chain_candidates
+    chain_candidates = lambda ca: _multi
+    t, k = handle(state, chat, EVM)
+    check("multi-chain CA -> picker with liq per chain",
+          "exists on 2 chains" in t and "Polygon" in t and "Base" in t
+          and any(b["callback_data"] == f"pick:polygon:{EVM}"
+                  for row in k["inline_keyboard"] for b in row))
+    chain_candidates = _saved_cc
+    t, k = handle_callback(state, chat, f"pick:polygon:{EVM}")
+    check("picker tap -> forced-chain card", "Polygon" in t and "$TEST" in t)
+    t, k = handle(state, chat, "/chains")
+    check("/chains lists all-chain support",
+          "Polygon" in t and "Sui" in t and "auto-detects" in t)
     longest = max(len(b["callback_data"].encode())
                   for key in (pos_key("ethereum", EVM), sol_key,
                               pos_key("ton", "EQ" + "A" * 46))
