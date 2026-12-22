@@ -342,8 +342,8 @@ def _cb_key(key, prefix):
 def buy_kb(key):
     k = _cb_key(key, "buy:10")
     return kb([
-        [("🟢 Buy $1", f"buy:1:{k}"), ("🟢 Buy $5", f"buy:5:{k}"),
-         ("🟢 Buy $10", f"buy:10:{k}")],
+        [("🟢 $1", f"buy:1:{k}"), ("🟢 $5", f"buy:5:{k}"),
+         ("🟢 $10", f"buy:10:{k}"), ("🟢 $25", f"buy:25:{k}")],
         [("🔄 Refresh", f"card:{k}"), ("📊 Positions", "m:positions")],
     ])
 
@@ -351,8 +351,8 @@ def buy_kb(key):
 def sell_kb(key):
     k = _cb_key(key, "sell:100")
     return kb([
-        [("🔴 Sell 25%", f"sell:25:{k}"), ("🔴 Sell 50%", f"sell:50:{k}"),
-         ("🔴 Sell 100%", f"sell:100:{k}")],
+        [("🔴 25%", f"sell:25:{k}"), ("🔴 50%", f"sell:50:{k}"),
+         ("🔴 100%", f"sell:100:{k}")],
         [("📸 PnL Card", f"pnl:{k}"), ("📊 Positions", "m:positions")],
         [("⬅️ Menu", "m:menu")],
     ])
@@ -1739,9 +1739,9 @@ def rug_extra(chain, ca):
 
 def intel_kb(u, key, p, ca):
     k = _cb_key(key, "buy:10")
-    rows = [[("🟢 Buy $1", f"buy:1:{k}"), ("🟢 Buy $5", f"buy:5:{k}"),
-             ("🟢 Buy $10", f"buy:10:{k}"),
-             ("🟢 Buy $25", f"buy:25:{k}")],
+    rows = [[("🟢 $1", f"buy:1:{k}"), ("🟢 $5", f"buy:5:{k}"),
+             ("🟢 $10", f"buy:10:{k}"),
+             ("🟢 $25", f"buy:25:{k}")],
             [("🔄 Refresh", f"card:{k}"), ("👁️ Watch", f"watch:{k}"),
              ("📊 Positions", "m:positions")]]
     links = []
@@ -3246,7 +3246,7 @@ def scanner(u, mode="trending", chain=None, min_liq=1000, max_mcap=0,
         u.setdefault("cb_refs", {})[ref] = key
         kb_rows.append([(f"{i + 1}. 🔎 ${bt.get('symbol', '?')} intel",
                          f"pickref:{ref}"),
-                        (f"🟢 Buy $10", f"buy:10:{ref}")])
+                        ("🟢 $10", f"buy:10:{ref}")])
     lines.append("Tap intel for the full card. /scan new|trending|boosted "
                  "[chain] [minLiq] [maxMcap] · /scan auto on = fresh-pair "
                  "alerts here.")
@@ -4490,6 +4490,10 @@ def selftest():
                   + pnl_kb(u, key)["inline_keyboard"]
                   + [[{"callback_data": f"pnl:{key}"}]] for b in row)
     check(f"callback_data <=64 bytes (max {longest})", longest <= 64)
+    _buy_labels = [b["text"] for row in buy_kb(sol_key)["inline_keyboard"]
+                   for b in row if b["callback_data"].startswith("buy:")]
+    check("quick-buy labels short, full amounts visible",
+          _buy_labels == ["🟢 $1", "🟢 $5", "🟢 $10", "🟢 $25"])
 
     # --- transient connection drops: retry + graceful sell/profile
     _calls = {"n": 0}

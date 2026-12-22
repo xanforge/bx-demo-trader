@@ -59,7 +59,7 @@ Commands: `/start /chains /balance /addbalance /setbalance /setamount /buy <CA> 
 /positions /pnl /sell <CA> [pct] /journal /reset`. Auto-sell alerts (50% @ 2x,
 20% @ 5x, 15% @ 10x, 10% @ 25x, 5% moonbag, SL −50%) pushed to chat,
 checked every 15s, all chains.
-Selftest: `python3 telegram_bot.py --selftest` (176/176, 2026-12-22).
+Selftest: `python3 telegram_bot.py --selftest` (177/177, 2026-12-22).
 Go-live: BotFather `/newbot` → token via Secure Vault only,
 never chat → assistant writes `.env` (600) → `bash systemd/install.sh`
 (systemd service, run.sh fallback). Dry run: `--selftest`.
