@@ -1,9 +1,8 @@
-# BX Trader — memecoin trading bot
+# BX Trader — multi-chain trading bot
 
 **Live bot:** https://t.me/bxdemotrader_bot · **Web:** https://bx-demo-trader.vercel.app
 
-Trojan-style demo trading for everyone. Live Solana memecoin prices
-(DexScreener), rug data (RugCheck). 
+Trojan/Maestro-style multi-chain trading bot with two modes: **🟢 Demo** (default, paper trading) and **🔴 Live** (explicit typed confirmation + secure external credential setup, never keys/seed phrases in chat). **Live readiness: live execution is not configured yet** — no signer/backend is enabled, so live-mode trades refuse safely with a clear message and no fake fills. Demo trades are clearly labelled paper. Prices/intel from DexScreener, rug data from RugCheck/GoPlus.
 
 ## Web app — how to use
 1. Set demo balance ($5 / $50 / $100 / $1,000 / custom).
@@ -199,3 +198,15 @@ Settings (leverage cap, isolated/cross demo margin, slippage, TP/SL
 defaults). Live perps gated behind live-mode confirmation + secure
 external credential setup; currently not configured, trades refuse.
 Selftest: `python3 telegram_bot.py --selftest` (262/262, 2026-12-25).
+
+## Rebrand 2026-12-25
+BX Trader is framed as a multi-chain trading bot with Demo mode
+(default, paper) and Live mode (explicit confirmation, secure setup) —
+not a demo-only product. Paper trades stay clearly labelled
+`🟢 DEMO (paper)`; live warnings and honest readiness ("live execution
+not configured yet") stay in help/mode/profile copy. The Telegram
+username `@bxdemotrader_bot` cannot be changed in code — renaming needs
+BotFather by the account holder (suggested alternatives if desired:
+`@bxtrader_bot`, `@bx_trader_bot`, `@bxtrading_bot`, subject to
+availability).
+Selftest: `python3 telegram_bot.py --selftest` (275/275, 2026-12-25).

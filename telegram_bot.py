@@ -355,7 +355,8 @@ PERPS_KB = kb([
     [("📊 Positions", "perp:positions"), ("⏳ Orders", "perp:orders")],
     [("👛 Wallets 🔒", "perp:wallets"), ("👁️ Watchlist", "perp:watchlist")],
     [("🖥️ Terminal", "perp:terminal"), ("🌉 Bridge 🔒", "perp:bridge")],
-    [("⚙️ Settings", "perp:settings"), ("🧭 Hub", "m:hub")],
+    [("⚙️ Settings", "perp:settings"), ("🔎 Symbols", "perp:symbols")],
+    [("🧭 Hub", "m:hub")],
     [("⬅️ Menu", "m:menu")],
 ])
 PERP_SETTINGS_KB = kb([
@@ -1133,7 +1134,8 @@ def live_refusal(u, action="trade"):
 
 
 def mode_view(u):
-    return (f"🔀 Mode: {mode_label(u)}\n"
+    return (f"🔀 BX Trader modes — current: {mode_label(u)}\n"
+            "BX Trader is a multi-chain trading bot with two modes.\n"
             "🟢 Demo = paper trading with demo cash (default, safe).\n"
             "🔴 Live = real-money mode label. Switching needs explicit "
             "confirmation, and live trades currently refuse safely "
@@ -2955,6 +2957,8 @@ def perps_cmd(u, args):
         return perps_view(u)
     if args[0].lower() in ("orders", "wallets", "watchlist", "bridge"):
         return perp_route({}, 0, u, args[0].lower())
+    if args[0].lower() in ("symbols", "picker", "markets"):
+        return perp_symbols_view(u, 0, args[1] if len(args) > 1 else "")
     if args[0].lower() == "terminal":
         return perp_terminal_view(u, args[1] if len(args) > 1 else None)
     if args[0].lower() == "settings":
@@ -3067,6 +3071,123 @@ def perps_cmd(u, args):
 
 
 
+
+# Perps symbol picker: DexScreener is the only price source (spot proxy,
+# stated in-bot). Cached 60s per query; stale cache is labelled, and an
+# empty/failed feed says unavailable instead of inventing symbols.
+_perp_symbol_cache = {}
+PERP_PICKER_PAGE = 6
+
+
+def _fmt_price(v):
+    v = float(v or 0)
+    if v >= 1000:
+        return f"${v:,.2f}"
+    if v >= 1:
+        return f"${v:,.4f}".rstrip("0").rstrip(".")
+    if v > 0:
+        return f"${v:.6g}"
+    return "price unavailable"
+
+
+def _paginate(items, page, size=PERP_PICKER_PAGE):
+    pages = max(1, (len(items) + size - 1) // size)
+    page = max(0, min(page, pages - 1))
+    return items[page * size:(page + 1) * size], page, pages
+
+
+def _perp_symbols(query=""):
+    """(items, stale_age_sec or None). Items: sym/chain/ca/price/chg24
+    from DexScreener trending feed, or search when query given."""
+    key = query.lower()
+    now = time.time()
+    cached = _perp_symbol_cache.get(key)
+    if cached and now - cached[0] < 60:
+        return cached[1], None
+    items, seen = [], set()
+    try:
+        if query:
+            pairs = search_pairs(query)[:24]
+        else:
+            pairs = []
+            for cid, ca in fetch_scan_feed("trending")[:24]:
+                pair = best_pair(ca, chain=cid)
+                if pair:
+                    pairs.append(pair)
+        for pair in pairs:
+            sym = (pair.get("baseToken") or {}).get("symbol", "?")
+            chain = pair.get("chainId", "?")
+            ca = norm_ca(chain, pair["baseToken"]["address"])
+            if (chain, ca.lower()) in seen:
+                continue
+            seen.add((chain, ca.lower()))
+            try:
+                price = float(pair.get("priceUsd") or 0)
+            except (TypeError, ValueError):
+                price = 0
+            chg = (pair.get("priceChange") or {}).get("h24")
+            items.append({"sym": sym, "chain": chain, "ca": ca,
+                          "price": price,
+                          "chg24": float(chg) if _finite(chg) else None})
+    except Exception:
+        items = []
+    if items:
+        _perp_symbol_cache[key] = (now, items)
+        return items, None
+    if cached:
+        return cached[1], int(now - cached[0])
+    return [], None
+
+
+def perp_symbols_view(u, page=0, query=""):
+    items, stale_age = _perp_symbols(query)
+    if not items:
+        return (f"🔎 Perps symbols · {mode_label(u)}\n"
+                "⚠️ Symbol feed unavailable right now (DexScreener "
+                "returned nothing) — no prices invented. Try again in "
+                "a minute, or /perps terminal <CA> for a specific "
+                "token."), PERPS_KB
+    u["perp_picker"] = items
+    page_items, page, pages = _paginate(items, page)
+    lines = [f"🔎 Perps symbols · {mode_label(u)} — DexScreener spot "
+             f"prices (proxy mark), page {page + 1}/{pages}"
+             + (f" · search: {query}" if query else "")
+             + (f"\n⚠️ Stale cache ({stale_age}s old) — live feed "
+                "unreachable." if stale_age else "")]
+    rows = []
+    for it in page_items:
+        idx = items.index(it)
+        chg = (f" {it['chg24']:+.1f}% 24h" if it["chg24"] is not None
+               else " 24h n/a")
+        label = f"${it['sym']} [{CHAINS[it['chain']]['name']}] " \
+                f"{_fmt_price(it['price'])}{chg}"
+        lines.append(label)
+        rows.append([(f"📈 ${it['sym']} — trade", f"perpsym:{idx}")])
+    nav = []
+    if page > 0:
+        nav.append(("⬅️ Prev", f"perppick:{page - 1}:{query}"))
+    if page < pages - 1:
+        nav.append(("Next ➡️", f"perppick:{page + 1}:{query}"))
+    if nav:
+        rows.append(nav)
+    rows.append([("📈 Perps", "hub:perps"), ("🧭 Hub", "m:hub")])
+    lines.append("Tap a symbol for its Long/Short terminal. "
+                 "/perps symbols <search> filters (e.g. /perps symbols bonk).")
+    return "\n".join(lines), kb(rows)
+
+
+def perp_symbol_terminal(u, idx):
+    items = u.get("perp_picker") or []
+    if not (0 <= idx < len(items)):
+        return perp_symbols_view(u)
+    it = items[idx]
+    text, _ = perp_terminal_view(u, it["ca"])
+    rows = [[("🟢 Long", f"perplong:{idx}"),
+             ("🔴 Short", f"perpshort:{idx}")],
+            [("🔎 Symbols", "perp:symbols"), ("📈 Perps", "hub:perps")]]
+    return text, kb(rows)
+
+
 def _perp_settings(u):
     ps = u.setdefault("perp_settings", {})
     for k, v in (("lev_cap", 20), ("margin_mode", "isolated"),
@@ -3169,6 +3290,8 @@ def perp_route(state, chat_id, u, sub):
         return hub_route(state, chat_id, u, "bridge")
     if sub == "settings":
         return perp_settings_view(u)
+    if sub == "symbols":
+        return perp_symbols_view(u)
     return perps_view(u)
 
 
@@ -3365,7 +3488,11 @@ def hub_route(state, chat_id, u, feature):
     return hub_view(u)
 
 
-HELP = ("✦ BX Trader — multi-chain memecoin trading.\n"
+HELP = ("✦ BX Trader — multi-chain trading bot.\n"
+        "Modes: 🟢 Demo (default, paper) · 🔴 Live (explicit "
+        "confirmation + secure setup; live execution not configured "
+        "yet, so live trades refuse safely). /mode to switch · /hub "
+        "for the full menu.\n"
         "⛓️ Every DexScreener chain: Solana, Ethereum, Base, BSC, Arbitrum, TON, Polygon, Avalanche, Sui, Tron, Near + more\n\n"
         "Paste any CA, DexScreener/pump.fun/explorer link, or ticker ($BONK) → "
         "auto-detects, token card + Buy buttons (picker if ambiguous).\n"
@@ -3446,6 +3573,12 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
             pass  # command cancels the prompt, runs normally below
         else:
             return perps_cmd(u, [_side] + text.strip().split())
+    if str(u.get("pending_input", "")).startswith("perp_open:"):
+        _pend = u["pending_input"]
+        u["pending_input"] = ""
+        if not text.strip().startswith("/"):
+            _, _side, _ca = _pend.split(":", 2)
+            return perps_cmd(u, [_side, _ca] + text.strip().split())
     if u.get("pending_input") == "addbalance":
         if text.strip().startswith("/"):
             u["pending_input"] = ""  # any command cancels the prompt
@@ -3785,6 +3918,26 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
         return hub_route(state, chat_id, u, data[4:])
     if data.startswith("perp:"):
         return perp_route(state, chat_id, u, data[5:])
+    if data.startswith("perppick:"):
+        _, _pg, _q = data.split(":", 2)
+        return perp_symbols_view(u, int(_pg) if _pg.isdigit() else 0, _q)
+    if data.startswith("perpsym:"):
+        return perp_symbol_terminal(u, int(data[8:]) if data[8:].isdigit() else -1)
+    if data.startswith(("perplong:", "perpshort:")):
+        if mode_of(u) == "live":
+            return live_refusal(u, "perps trade")
+        _side = "long" if data.startswith("perplong:") else "short"
+        _idx = int(data.split(":", 1)[1]) if data.split(":", 1)[1].isdigit() else -1
+        _items = u.get("perp_picker") or []
+        if not (0 <= _idx < len(_items)):
+            return perp_symbols_view(u)
+        _it = _items[_idx]
+        u["pending_input"] = f"perp_open:{_side}:{_it['ca']}"
+        return (f"{'🟢 Long' if _side == 'long' else '🔴 Short'} "
+                f"${_it['sym']} · {mode_label(u)} @ "
+                f"{_fmt_price(_it['price'])} — send: <margin$> <lev>x "
+                "[tp%] [sl%]\nExample: 10 5x 20 10\n"
+                "⚠️ Leverage magnifies losses."), PERPS_KB
     if data.startswith("perpset:"):
         ps = _perp_settings(u)
         _, key, val = data.split(":", 2)
@@ -4953,11 +5106,11 @@ COMMANDS = [
     {"command": "preset", "description": "Optional trading presets"},
     {"command": "export", "description": "Trade history CSV"},
     {"command": "chains", "description": "Chains + fee per trade"},
-    {"command": "balance", "description": "Demo cash + equity"},
+    {"command": "balance", "description": "Cash + equity (mode-labelled)"},
     {"command": "addbalance", "description": "Add to demo balance"},
     {"command": "setbalance", "description": "Set exact demo balance"},
     {"command": "setamount", "description": "Set $ per trade"},
-    {"command": "buy", "description": "Demo buy: /buy <CA|link|ticker> [usd]"},
+    {"command": "buy", "description": "Buy: /buy <CA|link|ticker> [usd]"},
     {"command": "search", "description": "Ticker search: /search <ticker>"},
     {"command": "positions", "description": "Open positions + sell buttons"},
     {"command": "pnl", "description": "PnL cards: open positions + total"},
@@ -4969,12 +5122,12 @@ COMMANDS = [
     {"command": "mode", "description": "Demo/live mode switch (demo default)"},
     {"command": "hub", "description": "All features menu (Trojan-style)"},
     {"command": "portfolio", "description": "Portfolio: equity, positions, orders"},
-    {"command": "copy", "description": "Copy demo settings: /copy <name>"},
+    {"command": "copy", "description": "Copy trade settings: /copy <name>"},
     {"command": "rewards", "description": "Rewards: quests XP + badges"},
-    {"command": "wallets", "description": "Wallets (demo only, gated live)"},
+    {"command": "wallets", "description": "Wallets (live gated, secure setup)"},
     {"command": "perps", "description": "Demo perps long/short (live gated)"},
     {"command": "terminal", "description": "Terminal dashboard"},
-    {"command": "withdraw", "description": "Withdraw (gated, demo cash is paper)"},
+    {"command": "withdraw", "description": "Withdraw (live gated)"},
     {"command": "bridge", "description": "Bridge (gated, not configured)"},
     {"command": "settings", "description": "Settings: preset, ladder, mode"},
     {"command": "sniper", "description": "Sniper rules + scan (no auto-buy)"},
@@ -4982,8 +5135,8 @@ COMMANDS = [
     {"command": "security", "description": "Anti-rug / security checks"},
     {"command": "tracker", "description": "Wallet tracker (public addresses)"},
     {"command": "gas", "description": "Gas / slippage / MEV settings"},
-    {"command": "multiwallet", "description": "Multi-wallet (demo accounts)"},
-    {"command": "reset", "description": "Wipe demo to $100"},
+    {"command": "multiwallet", "description": "Multi-wallet accounts"},
+    {"command": "reset", "description": "Reset demo book to $100"},
 ] + FEATURE_COMMANDS
 
 
@@ -5161,12 +5314,13 @@ def main():
         ("getMyName", "name", "setMyName",
          {"name": "BX Trader — Multi-Chain Trading"}),
         ("getMyDescription", "description", "setMyDescription",
-         {"description": "Multi-chain memecoin trading for everyone: "
-          "every DexScreener chain. Paste any CA, token link, or ticker — auto-detects. "
-          "trade. Standard auto-sell: 50% @ 2x, 20% @ 5x, 15% @ 10x, 10% @ 25x, 5% moonbag, SL -50%."}),
+         {"description": "BX Trader — multi-chain trading bot (Trojan/Maestro-style hub: "
+          "spot, perps, sniper, copy, limit/DCA, risk desk). Modes: Demo "
+          "(default, paper) and Live (explicit confirmation + secure setup; "
+          "live execution not configured yet). Paste any CA, link, or ticker."}),
         ("getMyShortDescription", "short_description",
          "setMyShortDescription",
-         {"short_description": "Multi-chain memecoin trading."}),
+         {"short_description": "Multi-chain trading bot — Demo (paper) + Live modes."}),
     ]
     for getter, field, setter, payload in profile:
         try:
@@ -6210,6 +6364,99 @@ def selftest():
           "TP $0.0013" in t and len(_u8["perps"]) == 2)
     t, k = handle(_st8, _chat8, "/perps settings slippage 5")
     check("perp slippage setting", "Slippage tolerance (sim) 5%" in t)
+
+    # --- Perps symbol picker ---
+    check("paginate maths + clamping",
+          _paginate(list(range(14)), 0)[1:] == (0, 3)
+          and _paginate(list(range(14)), 2)[0] == [12, 13]
+          and _paginate(list(range(14)), 99)[1] == 2
+          and _paginate([], 0) == ([], 0, 1))
+    check("price formatting",
+          _fmt_price(1234.5) == "$1,234.50" and _fmt_price(2.5) == "$2.5"
+          and _fmt_price(0.00123) == "$0.00123"
+          and _fmt_price(0) == "price unavailable")
+    _st9, _chat9 = {}, 557
+    price["v"] = 0.002
+    handle(_st9, _chat9, "/setbalance 100")
+    _u9 = _st9[str(_chat9)]
+    _perp_symbol_cache.clear()
+    _saved_feed3 = fetch_scan_feed
+    fetch_scan_feed = lambda mode: [("solana", SOL)] * 1 + \
+        [("base", "0x" + f"{i:040x}") for i in range(1, 14)]
+    try:
+        t, k = handle(_st9, _chat9, "/perps symbols")
+        _btns9 = [b["callback_data"] for row in k["inline_keyboard"]
+                  for b in row]
+        check("picker page 1: prices + 24h + next, no prev",
+              "page 1/3" in t and "$TEST" in t and "$0.002" in t
+              and "perppick:1:" in _btns9
+              and not any(b.startswith("perppick:-") for b in _btns9)
+              and "perpsym:0" in _btns9)
+        t, k = handle_callback(_st9, _chat9, "perppick:2:")
+        check("picker last page: prev, no next",
+              "page 3/3" in t
+              and any(b["callback_data"] == "perppick:1:"
+                      for row in k["inline_keyboard"] for b in row)
+              and not any(b["callback_data"].startswith("perppick:3")
+                          for row in k["inline_keyboard"] for b in row))
+        t, k = handle_callback(_st9, _chat9, "perpsym:0")
+        check("tap symbol opens Long/Short terminal",
+              "Perps terminal" in t and "mark $0.002" in t
+              and any(b["callback_data"] == "perplong:0"
+                      for row in k["inline_keyboard"] for b in row)
+              and any(b["callback_data"] == "perpshort:0"
+                      for row in k["inline_keyboard"] for b in row))
+        t, k = handle_callback(_st9, _chat9, "perplong:0")
+        check("symbol Long button prompts margin/lev",
+              "Long $TEST" in t
+              and str(_u9["pending_input"]).startswith("perp_open:long:"))
+        t, k = handle(_st9, _chat9, "10 5x")
+        check("guided symbol long opens paper perp",
+              "perp LONG" in t and len(_u9["perps"]) == 1)
+        # search filter via search_pairs fake
+        _saved_sp2 = search_pairs
+        search_pairs = lambda q: [dict(fake_pair(SOL),
+                                       priceChange={"h24": -12.34})]
+        try:
+            _perp_symbol_cache.clear()
+            t, k = handle(_st9, _chat9, "/perps symbols test")
+            check("picker search filter + 24h change shown",
+                  "search: test" in t and "-12.3% 24h" in t)
+        finally:
+            search_pairs = _saved_sp2
+        # unavailable: feed down, no cache
+        _perp_symbol_cache.clear()
+        fetch_scan_feed = lambda mode: (_ for _ in ()).throw(
+            RuntimeError("feed down"))
+        t, k = handle(_st9, _chat9, "/perps symbols")
+        check("picker unavailable labelled, nothing invented",
+              "unavailable" in t and "no prices invented" in t)
+        # stale: cache exists but expired + feed down
+        _perp_symbol_cache[""] = (time.time() - 300,
+                                  [{"sym": "OLD", "chain": "solana",
+                                    "ca": SOL, "price": 1.5,
+                                    "chg24": 3.0}])
+        t, k = handle(_st9, _chat9, "/perps symbols")
+        check("picker stale cache labelled with age",
+              "Stale cache" in t and "$OLD" in t)
+    finally:
+        fetch_scan_feed = _saved_feed3
+        _perp_symbol_cache.clear()
+
+    # --- Rebrand copy: trading bot with demo mode, honest live status ---
+    check("HELP frames BX as trading bot with Demo/Live modes",
+          "multi-chain trading bot" in HELP
+          and "Demo (default, paper)" in HELP
+          and "live execution not configured" in HELP
+          and "demo-only" not in HELP.lower())
+    check("command menu has no demo-only framing",
+          all("demo only" not in c["description"].lower()
+              and "demo buy" not in c["description"].lower()
+              for c in COMMANDS))
+    t, k = handle({}, 4242, "/mode")
+    check("mode view: two-mode framing + honest readiness",
+          "two modes" in t and "DEMO (paper)" in t
+          and "refuse safely" in t)
 
     failed = [n for n, ok in checks if not ok]
     print(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed")
