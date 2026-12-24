@@ -28,7 +28,12 @@ services:
         sync: false
       - key: UPSTASH_REDIS_REST_TOKEN
         sync: false
-      # Wallet encryption master key (base64 32 bytes), dashboard only.
-      # Without it, wallet generation refuses (fail closed).
+      # Live execution enabled by owner direction 2026-12-25. Per-user
+      # CONFIRM LIVE + CONFIRM TRADE gates still apply; demo is default.
+      - key: BX_LIVE_EXECUTION
+        value: "1"
+      # Wallet encryption master key: Render generates a high-entropy
+      # value server-side (never in chat/repo). Code hashes it to 32
+      # bytes. Losing/rotating it makes generated wallets unrecoverable.
       - key: BX_WALLET_MASTER_KEY
-        sync: false
+        generateValue: true

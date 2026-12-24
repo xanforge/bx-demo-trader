@@ -3329,15 +3329,23 @@ def _b58encode(raw):
 
 
 def _wallet_master_key():
-    import base64
+    import base64, hashlib
     raw = os.environ.get("BX_WALLET_MASTER_KEY", "").strip()
     if not raw:
         return None
     try:
         key = base64.b64decode(raw, validate=True)
+        if len(key) == 32:
+            return key
     except Exception:
-        return None
-    return key if len(key) == 32 else None
+        pass
+    # Render blueprint generateValue supplies a high-entropy random
+    # string (not base64-32); hash it to a 32-byte key. Require length
+    # so a short human-typed passphrase can never become the master key.
+    if len(raw) >= 32:
+        return hashlib.sha256(
+            b"bx-wallet-master-v1:" + raw.encode()).digest()
+    return None
 
 
 def _wallet_crypto():
