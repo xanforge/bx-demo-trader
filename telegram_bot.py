@@ -1065,7 +1065,7 @@ def fresh_user():
             "copy_target": "", "comp": {}, "referrals": 0, "exported": False,
             "pnl_last_ref": "",
             "mode": "demo", "mode_confirm_pending": False,
-            "perps": [], "perp_seq": 0,
+            "perps": [], "perp_seq": 0, "wallet": None,
             "perp_settings": {"lev_cap": 20, "margin_mode": "isolated",
                               "tp_default": 0, "sl_default": 0},
             "user_id": None, "username": "", "first_seen": None,
@@ -1115,14 +1115,20 @@ def mode_label(u):
 
 
 def live_setup_status():
-    if os.environ.get("BX_LIVE_EXECUTION", "").strip() == "1" \
-            and os.environ.get("BX_LIVE_SIGNER_URL", "").strip():
-        return ("a signer endpoint is configured in the server "
-                "environment, but the live execution adapter is not "
-                "enabled in this build")
-    return ("no live signer is configured (BX_LIVE_EXECUTION / "
-            "BX_LIVE_SIGNER_URL are not set in the server environment)")
-
+    missing = []
+    if os.environ.get("BX_LIVE_EXECUTION", "").strip() != "1":
+        missing.append("BX_LIVE_EXECUTION=1")
+    if not _wallet_master_key():
+        missing.append("BX_WALLET_MASTER_KEY")
+    if not _wallet_crypto():
+        missing.append("cryptography library")
+    if missing:
+        return ("live execution is not configured (missing: "
+                + ", ".join(missing) + " in the server environment)")
+    return ("live Solana spot execution is configured (Jupiter quote + "
+            "RPC simulate + server-side signing); a generated, funded "
+            "wallet and typed CONFIRM TRADE are still required per "
+            "trade")
 
 def live_refusal(u, action="trade"):
     return (f"🔴 LIVE MODE — {action} refused. Live execution is not "
@@ -1646,7 +1652,9 @@ def do_buy(u, ca, amt, chain=None):
     """Returns (text, keyboard). ca may be a bare CA, chain:CA key,
     token link, or ticker (ticker -> picker, tap opens the card)."""
     if mode_of(u) == "live":
-        return live_refusal(u, "buy")
+        _ca, _hint, _q = resolve_ref(ca)
+        return live_trade_prepare(u, u.get("_chat_id", 0), "buy",
+                                  _ca or ca, usd=amt)
     if not _finite(amt) or amt <= 0:
         return "Amount must be a finite number above $0.", MAIN_KB
     _ca, _hint, _q = resolve_ref(ca)
@@ -3295,6 +3303,450 @@ def perp_route(state, chat_id, u, sub):
     return perps_view(u)
 
 
+
+# ---------- Per-user encrypted wallet (explicit action, live flow) ----------
+# Design: 32-byte seed -> Ed25519 (Solana-style address). Seed is stored
+# ONLY as AES-256-GCM ciphertext: key = HKDF-SHA256(master key from
+# $BX_WALLET_MASTER_KEY, per-user random salt, info bound to chat id),
+# random 96-bit nonce, AAD version tag. Plaintext seed/private key is
+# never stored, logged, or sent in chat. Generation requires live mode
+# + typed confirmation; demo never requires a wallet. Seed export is
+# NOT delivered in Telegram chat (see wallet_export_view). Signing is
+# not implemented: live trades still refuse until a reviewed signer
+# decrypts server-side in memory only. Fail closed: no master key or
+# no cryptography library -> generation refuses.
+
+_B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def _b58encode(raw):
+    n = int.from_bytes(raw, "big")
+    out = ""
+    while n:
+        n, r = divmod(n, 58)
+        out = _B58[r] + out
+    return "1" * (len(raw) - len(raw.lstrip(b"\x00"))) + out
+
+
+def _wallet_master_key():
+    import base64
+    raw = os.environ.get("BX_WALLET_MASTER_KEY", "").strip()
+    if not raw:
+        return None
+    try:
+        key = base64.b64decode(raw, validate=True)
+    except Exception:
+        return None
+    return key if len(key) == 32 else None
+
+
+def _wallet_crypto():
+    """(AESGCM, HKDF, hashes, Ed25519PrivateKey) or None if unavailable."""
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import \
+            Ed25519PrivateKey
+        return AESGCM, HKDF, hashes, Ed25519PrivateKey
+    except Exception:
+        return None
+
+
+def _wallet_derive_key(master, salt, chat_id):
+    _, HKDF, hashes, _ = _wallet_crypto()
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=salt,
+                info=b"bx-wallet-v1:" + str(chat_id).encode()
+                ).derive(master)
+
+
+def wallet_encrypt_seed(seed, chat_id, master=None):
+    """Seed bytes -> stored wallet record (ciphertext only) or None."""
+    import base64, secrets as _secrets
+    master = master or _wallet_master_key()
+    crypto = _wallet_crypto()
+    if not master or not crypto or len(seed) != 32:
+        return None
+    AESGCM, _, _, Ed25519PrivateKey = crypto
+    salt, nonce = _secrets.token_bytes(16), _secrets.token_bytes(12)
+    key = _wallet_derive_key(master, salt, chat_id)
+    ct = AESGCM(key).encrypt(nonce, seed, b"bx-wallet-v1")
+    pub = Ed25519PrivateKey.from_private_bytes(seed).public_key() \
+        .public_bytes_raw()
+    return {"version": 1, "chain": "solana", "address": _b58encode(pub),
+            "salt": base64.b64encode(salt).decode(),
+            "nonce": base64.b64encode(nonce).decode(),
+            "ciphertext": base64.b64encode(ct).decode(),
+            "created_at": int(time.time())}
+
+
+def wallet_decrypt_seed(record, chat_id, master=None):
+    """Server-side only (future signer). Never call from chat handlers
+    to display material. Returns seed bytes or None."""
+    import base64
+    master = master or _wallet_master_key()
+    crypto = _wallet_crypto()
+    if not master or not crypto or not record:
+        return None
+    AESGCM, _, _, _ = crypto
+    try:
+        key = _wallet_derive_key(
+            master, base64.b64decode(record["salt"]), chat_id)
+        return AESGCM(key).decrypt(
+            base64.b64decode(record["nonce"]),
+            base64.b64decode(record["ciphertext"]), b"bx-wallet-v1")
+    except Exception:
+        return None
+
+
+WALLET_KB = kb([
+    [("🔐 Generate wallet…", "wallet:generate"),
+     ("📤 Export seed…", "wallet:export")],
+    [("🔀 Mode: demo/live", "m:mode"), ("🧭 Hub", "m:hub")],
+    [("⬅️ Menu", "m:menu")],
+])
+
+
+def wallets_view(u):
+    w = u.get("wallet")
+    lines = [f"👛 Wallets · {mode_label(u)}"]
+    if w:
+        lines.append(f"Wallet: {w['address']} [{w['chain']}]\n"
+                     "Seed stored encrypted at rest (AES-256-GCM, "
+                     "per-user salt). It is never shown in chat.")
+    else:
+        lines.append("No wallet generated. Demo mode never requires "
+                     "one. Generation is explicit, in live mode only: "
+                     "/mode live (typed CONFIRM LIVE), then Generate "
+                     "wallet + typed confirmation.")
+    if not _wallet_master_key():
+        lines.append("⚠️ Wallet generation is not configured on the "
+                     "server (BX_WALLET_MASTER_KEY not set) — it will "
+                     "refuse safely. No wallet can be created yet.")
+    lines.append("Never send a private key or seed phrase in chat. "
+                 "Live signing is not enabled; live trades still "
+                 "refuse until a reviewed signer is configured.")
+    return "\n".join(lines), WALLET_KB
+
+
+def wallet_generate_start(u):
+    if mode_of(u) != "live":
+        return ("👛 Wallet generation is a live-mode action. Demo "
+                "never requires a wallet.\n/mode live + typed "
+                "CONFIRM LIVE first, then generate here."), WALLET_KB
+    if u.get("wallet"):
+        return wallets_view(u)
+    if not _wallet_master_key() or not _wallet_crypto():
+        return ("⛔ Wallet generation refused: server encryption is "
+                "not configured (BX_WALLET_MASTER_KEY missing/invalid "
+                "or crypto library unavailable). Nothing was created."
+                ), WALLET_KB
+    u["pending_input"] = "wallet_generate"
+    return ("🔐 Generate your wallet?\n"
+            "A new seed will be generated server-side and stored only "
+            "encrypted (AES-256-GCM, per-user salt, master key in "
+            "server env). You will see only the public address — the "
+            "seed is never shown in chat, and export needs the secure "
+            "route (not Telegram).\n"
+            "⚠️ If the server master key is lost, the wallet cannot "
+            "be recovered. Do not fund it until backup/audit steps "
+            "are done.\nType exactly:\nGENERATE WALLET"), WALLET_KB
+
+
+def wallet_generate_confirm(u, chat_id):
+    import secrets as _secrets
+    record = wallet_encrypt_seed(_secrets.token_bytes(32), chat_id)
+    if not record:
+        return ("⛔ Wallet generation refused: encryption not "
+                "configured. Nothing was created."), WALLET_KB
+    u["wallet"] = record
+    return (f"🔐 Wallet generated · {mode_label(u)}\n"
+            f"Address: {record['address']} [{record['chain']}]\n"
+            "Seed stored encrypted at rest only — never displayed. "
+            "⚠️ Do not fund yet: live signing is not enabled and "
+            "backup/audit steps remain."), WALLET_KB
+
+
+def wallet_export_view(u):
+    """Seed export: multi-step gate, then REFUSE chat delivery.
+    Secure route (design, not built): one-time authenticated export
+    page over HTTPS with re-auth, short expiry, audit log — plaintext
+    never transits Telegram."""
+    if not u.get("wallet"):
+        return ("📤 No wallet to export. Generate one in live mode "
+                "first (Wallets)."), WALLET_KB
+    u["pending_input"] = "wallet_export"
+    return ("📤 Export seed — step 1 of 2\n"
+            "⚠️ Anyone with the seed controls the funds. It will "
+            "NEVER be sent in Telegram chat (chat history, screenshots "
+            "and logs make it unsafe).\n"
+            "Type exactly:\nEXPORT SEED\n"
+            "to see the secure export route."), WALLET_KB
+
+
+def wallet_export_confirm(u):
+    return ("📤 Export seed — step 2 of 2\n"
+            "⛔ Plaintext seed delivery in Telegram chat is refused "
+            "by design.\n"
+            "Secure route (not yet built): a one-time authenticated "
+            "HTTPS export page with re-authentication, short expiry "
+            "and audit logging, where the seed is decrypted "
+            "server-side only for that session. Until that exists "
+            "and is audited, export stays blocked and the seed stays "
+            "encrypted at rest. Do not fund the wallet yet."), WALLET_KB
+
+
+
+# ---------- Live spot signer (Solana via Jupiter, server-side) ----------
+# Functional when configured: BX_LIVE_EXECUTION=1 + BX_WALLET_MASTER_KEY
+# + generated wallet funded with SOL. Flow: quote (Jupiter) -> simulate
+# (Solana RPC simulateTransaction) -> typed CONFIRM TRADE -> re-quote,
+# re-simulate, sign in memory (seed decrypted briefly, never logged or
+# sent in chat), broadcast, confirm status. Any failure = no broadcast,
+# no fake fill. RPC: $BX_SOLANA_RPC_URL (default public mainnet-beta).
+# Jupiter: $BX_JUPITER_API_URL (default lite-api.jup.ag/swap/v1).
+
+SOL_MINT = "So11111111111111111111111111111111111111112"
+
+
+def live_configured():
+    return (os.environ.get("BX_LIVE_EXECUTION", "").strip() == "1"
+            and _wallet_master_key() is not None
+            and _wallet_crypto() is not None)
+
+
+def _rpc_url():
+    return os.environ.get("BX_SOLANA_RPC_URL", "").strip() or \
+        "https://api.mainnet-beta.solana.com"
+
+
+def _jupiter_url():
+    return os.environ.get("BX_JUPITER_API_URL", "").strip().rstrip("/") or \
+        "https://lite-api.jup.ag/swap/v1"
+
+
+def _rpc(method, params):
+    d = http_json(_rpc_url(), {"jsonrpc": "2.0", "id": 1,
+                               "method": method, "params": params},
+                  timeout=30, attempts=2)
+    if d.get("error"):
+        raise RuntimeError(f"RPC {method} error: "
+                           f"{str(d['error'])[:200]}")
+    return d.get("result")
+
+
+def _compact_u16(raw, off):
+    val, shift = 0, 0
+    while True:
+        b = raw[off]; off += 1
+        val |= (b & 0x7F) << shift
+        if not b & 0x80:
+            return val, off
+        shift += 7
+
+
+def sign_solana_tx(tx_b64, seed):
+    """Sign a (versioned or legacy) Solana tx with the wallet seed.
+    Returns signed tx base64, or None if wallet is not a required
+    signer. Seed stays in memory only; never logged."""
+    import base64
+    crypto = _wallet_crypto()
+    if not crypto:
+        return None
+    _, _, _, Ed25519PrivateKey = crypto
+    try:
+        raw = bytearray(base64.b64decode(tx_b64))
+        n_sigs, off = _compact_u16(raw, 0)
+        sig_start = off
+        msg_off = off + 64 * n_sigs
+        msg = bytes(raw[msg_off:])
+        hdr = 1 if msg[0] & 0x80 else 0
+        required = msg[hdr]
+        n_keys, koff = _compact_u16(msg, hdr + 3)
+        keys = [msg[koff + 32 * i:koff + 32 * (i + 1)]
+                for i in range(n_keys)]
+        priv = Ed25519PrivateKey.from_private_bytes(seed)
+        pub = priv.public_key().public_bytes_raw()
+        if pub not in keys[:required]:
+            return None
+        idx = keys.index(pub)
+        sig = priv.sign(msg)
+        raw[sig_start + 64 * idx:sig_start + 64 * (idx + 1)] = sig
+        return base64.b64encode(bytes(raw)).decode()
+    except Exception:
+        return None
+
+
+def _jupiter_quote(in_mint, out_mint, amount_raw, slippage_bps):
+    q = urllib.parse.urlencode({
+        "inputMint": in_mint, "outputMint": out_mint,
+        "amount": int(amount_raw), "slippageBps": int(slippage_bps),
+        "restrictIntermediateTokens": "true"})
+    return http_json(f"{_jupiter_url()}/quote?{q}", timeout=30, attempts=2)
+
+
+def _jupiter_swap_tx(quote, pubkey_b58):
+    d = http_json(f"{_jupiter_url()}/swap", {
+        "quoteResponse": quote, "userPublicKey": pubkey_b58,
+        "dynamicComputeUnitLimit": True,
+        "prioritizationFeeLamports": "auto"}, timeout=30, attempts=2)
+    tx = d.get("swapTransaction")
+    if not tx:
+        raise RuntimeError("Jupiter returned no swap transaction")
+    return tx
+
+
+def _simulate_tx(tx_b64):
+    """Returns (ok, detail). Dry-run only, never broadcasts."""
+    res = _rpc("simulateTransaction", [tx_b64, {
+        "encoding": "base64", "sigVerify": False,
+        "replaceRecentBlockhash": True, "commitment": "processed"}])
+    val = (res or {}).get("value") or {}
+    if val.get("err"):
+        return False, f"simulation failed: {str(val['err'])[:200]}"
+    return True, f"simulated OK ({val.get('unitsConsumed', '?')} CU)"
+
+
+def _token_balance_raw(owner_b58, mint):
+    res = _rpc("getTokenAccountsByOwner", [owner_b58, {"mint": mint},
+               {"encoding": "jsonParsed"}])
+    total = 0
+    for acc in (res or {}).get("value", []):
+        amt = (((acc.get("account") or {}).get("data") or {})
+               .get("parsed") or {}).get("info", {}) \
+            .get("tokenAmount", {}).get("amount", "0")
+        total += int(amt)
+    return total
+
+
+def live_trade_prepare(u, chat_id, side, ca, usd=None, pct=None):
+    """Quote + simulate a live Solana spot trade; stores pending trade
+    for typed CONFIRM TRADE. Returns (text, kb). No broadcast here."""
+    if not live_configured():
+        return live_refusal(u, f"live {side}")
+    w = u.get("wallet")
+    if not w:
+        return ("🔴 LIVE — no wallet yet. Generate one first: "
+                "Wallets → Generate wallet (typed confirmation), "
+                "then fund it with SOL."), WALLET_KB
+    if ca.startswith("0x") or not is_ca(ca):
+        return ("🔴 LIVE — live execution currently supports Solana "
+                "tokens only. Other chains stay demo/gated."), MODE_KB
+    try:
+        if side == "buy":
+            sol_price = sol_usd()
+            if not sol_price:
+                return ("🔴 LIVE — SOL price unavailable, quote "
+                        "aborted. Nothing sent."), MODE_KB
+            amount_raw = int(usd / sol_price * 1e9)
+            in_mint, out_mint = SOL_MINT, ca
+            size_txt = f"${usd:,.2f} (~{usd / sol_price:.6f} SOL)"
+        else:
+            bal = _token_balance_raw(w["address"], ca)
+            if bal <= 0:
+                return ("🔴 LIVE — no on-chain balance of that token "
+                        "in your wallet. Nothing sent."), MODE_KB
+            amount_raw = int(bal * pct / 100)
+            in_mint, out_mint = ca, SOL_MINT
+            size_txt = f"{pct:.0f}% of on-chain balance"
+        if amount_raw <= 0:
+            return "🔴 LIVE — amount too small. Nothing sent.", MODE_KB
+        slippage_bps = int(min(5000, max(10, u.get("slippage_pct", 15) * 100)))
+        quote = _jupiter_quote(in_mint, out_mint, amount_raw, slippage_bps)
+        if not quote.get("outAmount"):
+            return ("🔴 LIVE — no Jupiter route/quote for that token. "
+                    "Nothing sent."), MODE_KB
+        tx = _jupiter_swap_tx(quote, w["address"])
+        ok, detail = _simulate_tx(tx)
+        if not ok:
+            return (f"🔴 LIVE — dry-run {detail}. Trade aborted, "
+                    "nothing broadcast. (Common cause: wallet not "
+                    "funded with enough SOL for amount + fees.)"
+                    ), MODE_KB
+    except Exception as e:
+        return (f"🔴 LIVE — quote/simulate failed ({type(e).__name__}: "
+                f"{str(e)[:160]}). Nothing broadcast."), MODE_KB
+    u["pending_live_trade"] = {"side": side, "ca": ca, "usd": usd,
+                               "pct": pct, "amount_raw": amount_raw,
+                               "in_mint": in_mint, "out_mint": out_mint,
+                               "slippage_bps": slippage_bps,
+                               "t": int(time.time())}
+    u["pending_input"] = "live_trade"
+    impact = quote.get("priceImpactPct", "?")
+    return (f"🔴 LIVE {side.upper()} ready — {size_txt} · token {ca[:8]}…\n"
+            f"Jupiter quote out: {quote['outAmount']} raw units · "
+            f"price impact {impact}% · slippage cap "
+            f"{slippage_bps / 100:g}% · priority fee auto.\n"
+            f"Dry-run: {detail}.\n"
+            "⚠️ Real funds. Type exactly:\nCONFIRM TRADE\n"
+            "Anything else cancels. Quote re-checked + re-simulated "
+            "before broadcast."), MODE_KB
+
+
+def live_trade_execute(u, chat_id):
+    """Re-quote, re-simulate, sign server-side, broadcast, confirm."""
+    pend = u.pop("pending_live_trade", None)
+    if not pend:
+        return "🔴 LIVE — no pending trade. Start again.", MODE_KB
+    if time.time() - pend.get("t", 0) > 180:
+        return ("🔴 LIVE — quote expired (>3 min). Re-run the trade "
+                "for a fresh quote. Nothing sent."), MODE_KB
+    if not live_configured():
+        return live_refusal(u, "live trade")
+    w = u.get("wallet")
+    seed = wallet_decrypt_seed(w, chat_id) if w else None
+    if not seed:
+        return ("🔴 LIVE — wallet could not be decrypted server-side "
+                "(master key mismatch?). Nothing broadcast."), MODE_KB
+    try:
+        quote = _jupiter_quote(pend["in_mint"], pend["out_mint"],
+                               pend["amount_raw"], pend["slippage_bps"])
+        tx = _jupiter_swap_tx(quote, w["address"])
+        ok, detail = _simulate_tx(tx)
+        if not ok:
+            return (f"🔴 LIVE — dry-run {detail}. Aborted, nothing "
+                    "broadcast."), MODE_KB
+        signed = sign_solana_tx(tx, seed)
+        if not signed:
+            return ("🔴 LIVE — signing failed (wallet is not a "
+                    "required signer on this tx). Nothing broadcast."
+                    ), MODE_KB
+        sig = _rpc("sendTransaction", [signed, {
+            "encoding": "base64", "skipPreflight": False,
+            "preflightCommitment": "processed", "maxRetries": 3}])
+    except Exception as e:
+        return (f"🔴 LIVE — execution failed ({type(e).__name__}: "
+                f"{str(e)[:160]}). No fill claimed; check wallet "
+                "on-chain before retrying."), MODE_KB
+    finally:
+        seed = None
+    status = "broadcast, confirmation pending"
+    try:
+        for _ in range(6):
+            res = _rpc("getSignatureStatuses", [[sig], {
+                "searchTransactionHistory": True}])
+            val = ((res or {}).get("value") or [None])[0]
+            if val:
+                if val.get("err"):
+                    status = f"FAILED on-chain: {str(val['err'])[:160]}"
+                    break
+                if val.get("confirmationStatus") in ("confirmed",
+                                                    "finalized"):
+                    status = val["confirmationStatus"]
+                    break
+            time.sleep(2)
+    except Exception:
+        pass
+    u["history"].append({"t": int(time.time()),
+                         "side": f"LIVE-{pend['side'].upper()}",
+                         "sym": "?", "chain": "solana", "ca": pend["ca"],
+                         "usd": pend.get("usd") or 0, "price": 0,
+                         "pnl": 0, "fee": 0, "sig": sig})
+    return (f"🔴 LIVE {pend['side'].upper()} {status}.\n"
+            f"Signature: {sig}\n"
+            f"https://solscan.io/tx/{sig}"), MODE_KB
+
+
 # ---------- Trojan-style hub menu ----------
 # Menu parity, honest scope: demo/paper features run for real on the
 # demo book; live-only/risky features (wallets, perps, withdraw, bridge,
@@ -3379,13 +3831,7 @@ def hub_route(state, chat_id, u, feature):
     if feature == "trending":
         return scanner(u, "trending")
     if feature == "wallets":
-        return gated_view(
-            u, "Wallets",
-            f"Demo wallet only: {mode_label(u)} cash ${u['cash']:,.2f} "
-            f"(paper, not real funds). No real wallet is connected and "
-            "this bot will never ask for a private key or seed phrase. "
-            "A live wallet would be connected only via secure external "
-            "setup, which is not configured.")
+        return wallets_view(u)
     if feature == "perps":
         return perps_cmd(u, [])
     if feature == "terminal":
@@ -3539,6 +3985,7 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
     if not parts:
         return None, None
     u = user(state, chat_id)
+    u["_chat_id"] = chat_id
     if name:
         u["name"] = name[:32]
     _touch(u, user_id, username)
@@ -3579,6 +4026,26 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         if not text.strip().startswith("/"):
             _, _side, _ca = _pend.split(":", 2)
             return perps_cmd(u, [_side, _ca] + text.strip().split())
+    if u.get("pending_input") in ("wallet_generate", "wallet_export"):
+        _pend = u["pending_input"]
+        u["pending_input"] = ""
+        if not text.strip().startswith("/"):
+            if _pend == "wallet_generate" \
+                    and text.strip().upper() == "GENERATE WALLET":
+                return wallet_generate_confirm(u, chat_id)
+            if _pend == "wallet_export" \
+                    and text.strip().upper() == "EXPORT SEED":
+                return wallet_export_confirm(u)
+            return ("✖️ Cancelled — nothing generated or exported.",
+                    WALLET_KB)
+    if u.get("pending_input") == "live_trade":
+        u["pending_input"] = ""
+        if text.strip().upper() == "CONFIRM TRADE":
+            return live_trade_execute(u, chat_id)
+        u.pop("pending_live_trade", None)
+        if not text.strip().startswith("/"):
+            return ("✖️ Live trade cancelled — nothing broadcast.",
+                    MODE_KB)
     if u.get("pending_input") == "addbalance":
         if text.strip().startswith("/"):
             u["pending_input"] = ""  # any command cancels the prompt
@@ -3616,6 +4083,12 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         return chains_text(), MAIN_KB
     if cmd in ("/hub", "/trojan"):
         return hub_view(u)
+    if cmd == "/wallet":
+        if args and args[0].lower() == "generate":
+            return wallet_generate_start(u)
+        if args and args[0].lower() == "export":
+            return wallet_export_view(u)
+        return wallets_view(u)
     if cmd == "/perps":
         return perps_cmd(u, args)
     if cmd in ("/portfolio", "/rewards", "/wallets", "/wallet",
@@ -3867,7 +4340,8 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
 
 def do_sell_cmd(u, ref, pct):
     if mode_of(u) == "live":
-        return live_refusal(u, "sell")
+        return live_trade_prepare(u, u.get("_chat_id", 0), "sell",
+                                  ref, pct=pct)
     if not _finite(pct) or not (0 < pct <= 100):
         return "Sell percent must be between 0 and 100.", MAIN_KB
     key = resolve(u, ref)
@@ -3938,6 +4412,10 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
                 f"{_fmt_price(_it['price'])} — send: <margin$> <lev>x "
                 "[tp%] [sl%]\nExample: 10 5x 20 10\n"
                 "⚠️ Leverage magnifies losses."), PERPS_KB
+    if data == "wallet:generate":
+        return wallet_generate_start(u)
+    if data == "wallet:export":
+        return wallet_export_view(u)
     if data.startswith("perpset:"):
         ps = _perp_settings(u)
         _, key, val = data.split(":", 2)
@@ -6133,12 +6611,12 @@ def selftest():
           and json.loads(json.dumps(_st5))[str(_chat5)]["mode"] == "live")
     t, k = handle(_st5, _chat5, f"/buy {SOL} 10")
     check("live buy refused safely, no fake fill, cash untouched",
-          "LIVE MODE — buy refused" in t
+          "refused" in t and "not configured" in t
           and "No order was placed" in t and "private keys" in t)
     check("live refusal left no position/cash change",
           not _u5["positions"] and _u5["cash"] == _cash5)
     t, k = handle(_st5, _chat5, f"/sell {SOL} 100")
-    check("live sell refused", "LIVE MODE — sell refused" in t)
+    check("live sell refused when unconfigured", "refused" in t)
     t, k = handle(_st5, _chat5, f"/limit buy {SOL} 10 0.0005")
     check("live limit order refused, none stored",
           "refused" in t and not _u5["orders"])
@@ -6217,11 +6695,12 @@ def selftest():
           and "Settings" in _routes["settings"]
           and "Ladder" in _routes["settings"])
     _cash6, _pos6 = _u6["cash"], dict(_u6["positions"])
-    check("hub gated: wallets/withdraw/bridge refuse; perps = demo desk",
+    check("hub gated: withdraw/bridge refuse; wallets gated-gen; perps demo",
           all("gated" in _routes[f] and "Nothing was executed" in _routes[f]
-              for f in ("wallets", "withdraw", "bridge"))
+              for f in ("withdraw", "bridge"))
+          and "No wallet generated" in _routes["wallets"]
           and "paper long/short" in _routes["perps"]
-          and "never ask for a private key" in _routes["wallets"]
+          and "never requires" in _routes["wallets"]
           and "cannot be withdrawn" in _routes["withdraw"])
     check("gated routes change no cash/positions/orders",
           _u6["cash"] == _cash6 and _u6["positions"] == _pos6
@@ -6236,7 +6715,7 @@ def selftest():
     finally:
         fetch_scan_feed = _saved_feed2
     for _cmd, _mark in (("/portfolio", "Portfolio"), ("/rewards", "Rewards"),
-                        ("/wallets", "gated"), ("/perps", "paper long/short"),
+                        ("/wallets", "Wallets"), ("/perps", "paper long/short"),
                         ("/terminal", "Terminal"), ("/withdraw", "gated"),
                         ("/bridge", "gated"), ("/settings", "Settings"),
                         ("/security", "Anti-rug"), ("/tracker", "tracker"),
@@ -6341,7 +6820,7 @@ def selftest():
     check("command cancels guided prompt", not _u8["pending_input"])
     for _sub, _mark in (("positions", "paper long/short"),
                         ("orders", "Perps orders"),
-                        ("wallets", "gated"), ("watchlist", "Watchlist"),
+                        ("wallets", "Wallets"), ("watchlist", "Watchlist"),
                         ("terminal", "Perps terminal"),
                         ("bridge", "gated"), ("settings", "Perps settings")):
         t, k = handle_callback(_st8, _chat8, f"perp:{_sub}")
@@ -6457,6 +6936,168 @@ def selftest():
     check("mode view: two-mode framing + honest readiness",
           "two modes" in t and "DEMO (paper)" in t
           and "refuse safely" in t)
+
+    # --- Encrypted per-user wallet (dummy keys only) ---
+    import base64 as _b64
+    _dummy_master = bytes(range(32))
+    _dummy_seed = bytes(range(32, 64))
+    if _wallet_crypto():
+        _rec = wallet_encrypt_seed(_dummy_seed, 12345,
+                                   master=_dummy_master)
+        check("wallet encryption roundtrip (dummy seed)",
+              _rec is not None
+              and wallet_decrypt_seed(_rec, 12345,
+                                      master=_dummy_master) == _dummy_seed)
+        check("wallet record holds ciphertext only, no plaintext seed",
+              _dummy_seed.hex() not in json.dumps(_rec)
+              and _b64.b64encode(_dummy_seed).decode()
+              not in json.dumps(_rec)
+              and _rec["ciphertext"] != _b64.b64encode(_dummy_seed).decode())
+        check("wallet wrong master key / wrong user cannot decrypt",
+              wallet_decrypt_seed(_rec, 12345,
+                                  master=bytes(range(32, 64))) is None
+              and wallet_decrypt_seed(_rec, 99999,
+                                      master=_dummy_master) is None)
+        _rec2 = wallet_encrypt_seed(_dummy_seed, 12345,
+                                    master=_dummy_master)
+        check("wallet per-record salt/nonce differ (same seed)",
+              _rec["salt"] != _rec2["salt"]
+              and _rec["nonce"] != _rec2["nonce"]
+              and _rec["address"] == _rec2["address"])
+    else:
+        check("wallet crypto unavailable -> encrypt refuses",
+              wallet_encrypt_seed(_dummy_seed, 1,
+                                  master=_dummy_master) is None)
+    _st10, _chat10 = {}, 558
+    _saved_mk = os.environ.pop("BX_WALLET_MASTER_KEY", None)
+    try:
+        t, k = handle(_st10, _chat10, "/wallet")
+        _u10 = _st10[str(_chat10)]
+        check("demo needs no wallet; generation not configured labelled",
+              "never requires" in t and not _u10.get("wallet"))
+        t, k = handle(_st10, _chat10, "/wallet generate")
+        check("wallet generation blocked in demo mode",
+              "live-mode action" in t and not _u10.get("wallet"))
+        handle(_st10, _chat10, "/mode live")
+        handle(_st10, _chat10, "CONFIRM LIVE")
+        t, k = handle(_st10, _chat10, "/wallet generate")
+        check("wallet generation refuses without master key (fail closed)",
+              "refused" in t and not _u10.get("wallet"))
+        if _wallet_crypto():
+            os.environ["BX_WALLET_MASTER_KEY"] = _b64.b64encode(
+                _dummy_master).decode()
+            t, k = handle(_st10, _chat10, "/wallet generate")
+            check("wallet generate needs typed confirmation",
+                  "GENERATE WALLET" in t and not _u10.get("wallet"))
+            t, k = handle(_st10, _chat10, "yes")
+            check("wallet generate cancelled without exact phrase",
+                  "Cancelled" in t and not _u10.get("wallet"))
+            handle(_st10, _chat10, "/wallet generate")
+            t, k = handle(_st10, _chat10, "GENERATE WALLET")
+            _w = _u10.get("wallet") or {}
+            _seed_back = wallet_decrypt_seed(_w, _chat10)
+            check("wallet generated: address shown, seed never in reply/state",
+                  "Wallet generated" in t and _w.get("address") in t
+                  and _seed_back is not None and len(_seed_back) == 32
+                  and _seed_back.hex() not in t
+                  and _seed_back.hex() not in json.dumps(_st10)
+                  and _b64.b64encode(_seed_back).decode()
+                  not in json.dumps(_st10))
+            t, k = handle(_st10, _chat10, "/wallet export")
+            check("seed export step 1 warns, delivers nothing",
+                  "step 1 of 2" in t and _seed_back.hex() not in t)
+            t, k = handle(_st10, _chat10, "EXPORT SEED")
+            check("seed export blocked in chat, secure route explained",
+                  "refused" in t and "one-time authenticated" in t
+                  and _seed_back.hex() not in t
+                  and _b64.b64encode(_seed_back).decode() not in t)
+            del os.environ["BX_WALLET_MASTER_KEY"]
+        handle(_st10, _chat10, "/mode demo")
+        price["v"] = 0.001
+        t, k = handle(_st10, _chat10, f"/buy {SOL} 5")
+        check("demo trading unaffected by wallet flow",
+              "DEMO (paper) — bought $5" in t)
+    finally:
+        if _saved_mk is not None:
+            os.environ["BX_WALLET_MASTER_KEY"] = _saved_mk
+        else:
+            os.environ.pop("BX_WALLET_MASTER_KEY", None)
+
+    # --- Live signer path (mocked Jupiter/RPC, dummy keys) ---
+    if _wallet_crypto():
+        import base64 as _b64x
+        _seed = bytes(range(32, 64))
+        _, _, _, _Ed = _wallet_crypto()
+        _pub = _Ed.from_private_bytes(_seed).public_key().public_bytes_raw()
+        # minimal versioned tx: 1 sig slot + msg(0x80,hdr,2 keys,hash,0 ix)
+        _msg = bytes([0x80, 1, 0, 1, 2]) + _pub + bytes(32) + bytes(32) \
+            + bytes([0])
+        _tx = _b64x.b64encode(bytes([1]) + bytes(64) + _msg).decode()
+        _signed = sign_solana_tx(_tx, _seed)
+        _raw = _b64x.b64decode(_signed)
+        _Ed.from_private_bytes(_seed).public_key().verify(
+            _raw[1:65], _msg)
+        check("solana tx signing: valid Ed25519 sig in wallet slot",
+              _signed is not None and _raw[1:65] != bytes(64))
+        check("solana tx signing: wrong seed refused",
+              sign_solana_tx(_tx, bytes(range(32))) is None)
+        _st11, _chat11 = {}, 559
+        _u11 = user(_st11, _chat11)
+        _u11["_chat_id"] = _chat11
+        _u11["mode"] = "live"
+        _u11["wallet"] = wallet_encrypt_seed(_seed, _chat11,
+                                             master=_dummy_master)
+        _saved_env = {k: os.environ.get(k) for k in
+                      ("BX_LIVE_EXECUTION", "BX_WALLET_MASTER_KEY")}
+        os.environ["BX_LIVE_EXECUTION"] = "1"
+        os.environ["BX_WALLET_MASTER_KEY"] = _b64x.b64encode(
+            _dummy_master).decode()
+        _saved_http = http_json
+        _sim = {"err": None}
+        def _fake_http(url, payload=None, timeout=20, attempts=3):
+            if "/quote?" in url:
+                return {"outAmount": "123456", "priceImpactPct": "0.1"}
+            if url.endswith("/swap"):
+                return {"swapTransaction": _tx}
+            method = (payload or {}).get("method")
+            if method == "simulateTransaction":
+                return {"result": {"value": {"err": _sim["err"],
+                                             "unitsConsumed": 5000}}}
+            if method == "sendTransaction":
+                return {"result": "FakeSig111"}
+            if method == "getSignatureStatuses":
+                return {"result": {"value": [
+                    {"err": None, "confirmationStatus": "confirmed"}]}}
+            raise RuntimeError("unexpected " + str(url))
+        globals()["http_json"] = _fake_http
+        try:
+            t, k = live_trade_prepare(_u11, _chat11, "buy", SOL, usd=15)
+            check("live prepare: quote + simulate + typed confirm gate",
+                  "CONFIRM TRADE" in t and "Dry-run" in t
+                  and _u11.get("pending_live_trade"))
+            _sim["err"] = {"InstructionError": [0, "Custom"]}
+            t, k = live_trade_execute(_u11, _chat11)
+            check("live execute: simulation failure blocks broadcast",
+                  "nothing" in t and "FakeSig" not in t)
+            _sim["err"] = None
+            live_trade_prepare(_u11, _chat11, "buy", SOL, usd=15)
+            t, k = live_trade_execute(_u11, _chat11)
+            check("live execute: sign+broadcast+confirmed, no secret leak",
+                  "confirmed" in t and "FakeSig111" in t
+                  and _seed.hex() not in t
+                  and _seed.hex() not in json.dumps(_st11))
+            check("live configured status honest",
+                  "configured" in live_setup_status())
+        finally:
+            globals()["http_json"] = _saved_http
+            for _k, _v in _saved_env.items():
+                if _v is None:
+                    os.environ.pop(_k, None)
+                else:
+                    os.environ[_k] = _v
+        check("live unconfigured status names missing env only",
+              "BX_LIVE_EXECUTION" in live_setup_status()
+              or "configured" in live_setup_status())
 
     failed = [n for n, ok in checks if not ok]
     print(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed")

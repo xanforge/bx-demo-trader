@@ -210,3 +210,25 @@ BotFather by the account holder (suggested alternatives if desired:
 `@bxtrader_bot`, `@bx_trader_bot`, `@bxtrading_bot`, subject to
 availability).
 Selftest: `python3 telegram_bot.py --selftest` (275/275, 2026-12-25).
+
+## Encrypted wallet + live signer 2026-12-25
+Per-user wallet (explicit action, live mode only; demo never requires
+one): 32-byte seed → Ed25519 Solana-style address, stored only as
+AES-256-GCM ciphertext (HKDF-SHA256 from `BX_WALLET_MASTER_KEY` server
+env + per-user salt, random nonce). Plaintext seed is never stored,
+logged, or sent in chat; generation needs typed `GENERATE WALLET`.
+Seed export is multi-step gated and **refused in Telegram chat** — the
+secure route (one-time authenticated HTTPS export page with re-auth,
+expiry, audit log) is designed but not built; export stays blocked
+until it exists and is audited.
+Live spot execution (Solana): functional when configured —
+`BX_LIVE_EXECUTION=1` + `BX_WALLET_MASTER_KEY` + generated wallet
+funded with SOL (optional `BX_SOLANA_RPC_URL`, `BX_JUPITER_API_URL`).
+Flow: Jupiter quote → RPC `simulateTransaction` dry-run → typed
+`CONFIRM TRADE` → re-quote/re-simulate → sign server-side in memory →
+broadcast → confirmation status. Slippage cap from settings, priority
+fee auto. Any failure aborts with no fake fill. Live perps/limit/DCA/
+copy/bridge/withdraw remain gated. Before real funds: set env in the
+host dashboard (never chat/repo), fund a fresh wallet with a small
+amount, test a tiny trade, arrange master-key backup/KMS and an
+independent audit; losing the master key loses the wallet.

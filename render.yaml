@@ -28,3 +28,7 @@ services:
         sync: false
       - key: UPSTASH_REDIS_REST_TOKEN
         sync: false
+      # Wallet encryption master key (base64 32 bytes), dashboard only.
+      # Without it, wallet generation refuses (fail closed).
+      - key: BX_WALLET_MASTER_KEY
+        sync: false
