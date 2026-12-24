@@ -5603,6 +5603,7 @@ COMMANDS = [
     {"command": "copy", "description": "Copy trade settings: /copy <name>"},
     {"command": "rewards", "description": "Rewards: quests XP + badges"},
     {"command": "wallets", "description": "Wallets (live gated, secure setup)"},
+    {"command": "wallet", "description": "Wallet: generate/export (gated)"},
     {"command": "perps", "description": "Demo perps long/short (live gated)"},
     {"command": "terminal", "description": "Terminal dashboard"},
     {"command": "withdraw", "description": "Withdraw (live gated)"},
