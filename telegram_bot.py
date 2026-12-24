@@ -19,7 +19,7 @@ Standard library only — no pip installs.
 Commands:
   /start  /chains  /balance  /addbalance 25  /setbalance 100  /setamount 5
   /buy <CA> [usd]  /buy <chain> <CA> [usd]
-  /positions  /sell <CA> [pct]  /journal  /reset
+  /positions  /sell <CA> [pct]  /journal  /risk  /review  /size  /reset
   …or just paste any CA, token link, or ticker for a token card.
 
 Auto-sell ladder (checked every 15s, alerts pushed to chat):
@@ -301,8 +301,14 @@ MAIN_KB = kb([
     [("👁️ Watchlist", "m:watchlist"), ("⏳ Orders", "m:orders")],
     [("🎯 Set amount", "m:amount"), ("🏦 Adjust balance", "m:adjustbal")],
     [("⚙️ Presets", "m:presets"), ("⛓️ Chains", "m:chains")],
-    [("🧾 Journal", "m:journal"), ("📸 PnL Card", "m:pnl")],
-    [("❓ Help", "m:help")],
+    [("🧾 Journal", "m:journal"), ("🛡️ Risk Desk", "m:risk")],
+    [("📸 PnL Card", "m:pnl"), ("❓ Help", "m:help")],
+])
+RISK_KB = kb([
+    [("🔄 Refresh risk", "m:risk"), ("📊 Positions", "m:positions")],
+    [("🔍 Trade review", "m:review"), ("🧾 Journal", "m:journal")],
+    [("🎯 Size @ 2% risk", "size:2"), ("📸 PnL Card", "m:pnl")],
+    [("⬅️ Menu", "m:menu")],
 ])
 ADMIN_KB = kb([
     [("📊 Overview", "adm:overview"), ("👥 Users", "adm:users")],
@@ -2413,9 +2419,15 @@ def positions_view(u):
         mult = pos["price"] / pos["avg"]
         val = pos["qty"] * pos["price"]
         ladder = "".join(f"TP{i}✓ " for i in (1, 2, 3, 4) if pos.get(f"tp{i}")).strip()
+        rung = _next_rung(u, pos)
+        rung_txt = (f" · next TP{rung[0]} {rung[1]:g}x "
+                    f"(+{rung[2]:.0f}% away)" if rung else " · moonbag")
+        sl_away = max(0.0, (1 - u["settings"]["sl_mult"] / mult) * 100) \
+            if mult > 0 else 0.0
         lines.append(f"${pos['sym']} [{CHAINS[pos['chain']]['name']}] "
                      f"{mult:.2f}x · value ${val:,.2f} · "
-                     f"PnL ${val - pos['avg'] * pos['qty']:+,.2f} {ladder}\n"
+                     f"PnL ${val - pos['avg'] * pos['qty']:+,.2f} {ladder}"
+                     f"{rung_txt} · SL {sl_away:.0f}% below\n"
                      f"  {pos['ca']}")
         k = _cb_key(key, "sell:100")
         if k == "@last":
@@ -2429,6 +2441,231 @@ def positions_view(u):
     rows.append([("📸 PnL cards (all + total)", "m:pnl"),
                  ("🔄 Refresh", "m:positions"), ("⬅️ Menu", "m:menu")])
     return "📊 Positions\n" + "\n".join(lines), kb(rows)
+
+
+# ---------- Risk Desk: /risk + /review + /size ----------
+# Paper-only analytics over the user's own demo book. No live trading,
+# no keys, no return promises — maths on open positions + closed history.
+
+def _next_rung(u, pos):
+    """First unhit enabled TP rung: (index, target_mult, % move needed,
+    sell_pct of original qty), or None when only the moonbag rides."""
+    s = u["settings"]
+    mult = pos.get("price", pos["avg"]) / pos["avg"] if pos["avg"] else 0
+    for i in (1, 2, 3, 4):
+        if s.get(f"tp{i}_pct") and not pos.get(f"tp{i}"):
+            target = s[f"tp{i}_mult"]
+            needed = max(0.0, (target / mult - 1) * 100) if mult > 0 else 0.0
+            return i, target, needed, s[f"tp{i}_pct"]
+    return None
+
+
+def _refresh_positions(u):
+    """Refresh open-position prices; returns count left on last-known
+    price because the feed was unreachable / pair not found."""
+    stale = 0
+    for pos in u["positions"].values():
+        try:
+            p = best_pair(pos["ca"], chain=pos["chain"])
+            price = float(p["priceUsd"]) if p else 0
+            if _finite(price) and price > 0:
+                pos["price"] = price
+            else:
+                stale += 1
+        except Exception:
+            stale += 1
+    return stale
+
+
+def risk_view(u):
+    """Portfolio risk dashboard: concentration, chain exposure, distance
+    to next TP / SL per position, further loss if all hit SL, and the
+    gross bank if every next rung fills. Read-only — nothing trades."""
+    stale = _refresh_positions(u)
+    s = u["settings"]
+    rows = []
+    for pos in u["positions"].values():
+        val = pos["qty"] * pos.get("price", pos["avg"])
+        rows.append((val, pos))
+    rows.sort(key=lambda r: -r[0])
+    deployed = sum(v for v, _ in rows)
+    eq = u["cash"] + deployed
+    unreal = sum(v - p["avg"] * p["qty"] for v, p in rows)
+    head = (f"🛡️ Risk Desk — equity ${eq:,.2f} · cash ${u['cash']:,.2f} "
+            f"({u['cash'] / eq * 100:.0f}%) · deployed ${deployed:,.2f} "
+            f"({deployed / eq * 100:.0f}%)\n"
+            f"Open {len(rows)} · unrealized ${unreal:+,.2f} · "
+            f"realized ${u['realized']:+,.2f} · ladder {ladder_text(s)}"
+            if eq > 0 else
+            "🛡️ Risk Desk — equity $0.00. /addbalance to top up demo.")
+    if not rows:
+        return (head + "\nNo open risk. Size the next clip by risk, not "
+                "by feel: /size 2 = risk 2% of equity to the stop-loss."
+                ), RISK_KB
+    sl_loss = sum(max(0.0, v - p["qty"] * p["avg"] * s["sl_mult"])
+                  for v, p in rows)
+    next_bank = 0.0
+    for _, p in rows:
+        rung = _next_rung(u, p)
+        if rung:
+            next_bank += p.get("orig", p["qty"]) * rung[3] / 100 \
+                * p["avg"] * rung[1]
+    largest = rows[0][0] / eq * 100 if eq else 0
+    by_chain = {}
+    for v, p in rows:
+        by_chain[p["chain"]] = by_chain.get(p["chain"], 0.0) + v
+    top_chain, top_chain_val = max(by_chain.items(), key=lambda kv: kv[1])
+    if largest > 50 or deployed / eq > 0.9:
+        verdict = "🔴 Concentrated — one move decides the book."
+    elif largest > 35 or deployed / eq > 0.7 or sl_loss / eq > 0.25:
+        verdict = "🟠 Elevated — trim or let the ladder bank before adding."
+    else:
+        verdict = "🟢 Balanced for a demo book — keep clips sized."
+    lines = [head, verdict,
+             f"Largest ${rows[0][1]['sym']} {largest:.0f}% of equity · "
+             f"top chain {CHAINS[top_chain]['name']} "
+             f"{top_chain_val / eq * 100:.0f}%",
+             f"If every position fell to SL from here: −${sl_loss:,.2f} "
+             f"({sl_loss / eq * 100:.1f}% of equity) · next rungs bank "
+             f"≈${next_bank:,.2f} gross if all fill"]
+    for val, pos in rows[:8]:
+        mult = pos.get("price", pos["avg"]) / pos["avg"] if pos["avg"] else 0
+        rung = _next_rung(u, pos)
+        rung_txt = (f"TP{rung[0]} {rung[1]:g}x +{rung[2]:.0f}% away"
+                    if rung else "moonbag only")
+        sl_away = max(0.0, (1 - s["sl_mult"] / mult) * 100) if mult else 0
+        flags = []
+        if eq and val / eq > 0.4:
+            flags.append("⚠️ overweight")
+        if mult <= s["sl_mult"] * 1.15:
+            flags.append("🚨 near SL")
+        elif rung and rung[2] <= 10:
+            flags.append("🎯 near TP")
+        banked = pos.get("sold_pnl") or 0.0
+        if banked:
+            flags.append(f"banked ${banked:+,.2f}")
+        lines.append(
+            f"${pos['sym']} [{CHAINS[pos['chain']]['name']}] {mult:.2f}x · "
+            f"${val:,.2f} ({val / eq * 100:.0f}% eq) · {rung_txt} · "
+            f"SL {sl_away:.0f}% below"
+            + (" · " + " · ".join(flags) if flags else ""))
+    if len(rows) > 8:
+        lines.append(f"+{len(rows) - 8} more positions — /positions for all.")
+    if stale:
+        lines.append(f"⚠️ {stale} price(s) on last-known value (feed "
+                     "unreachable) — tap Refresh risk.")
+    lines.append("/size 2 sizes a clip to 2% equity risk · /review grades "
+                 "closed trades. Paper only.")
+    return "\n".join(lines), RISK_KB
+
+
+def review_view(u):
+    """Closed-trade analytics from history totals: expectancy, profit
+    factor, payoff, exit mix, per-chain realized, fee drag + one
+    deterministic coaching line. Read-only."""
+    hist = u.get("history") or []
+    closed = [h for h in hist if h.get("total_pnl") is not None]
+    if not closed:
+        return (f"🔍 Trade review — no closed trades yet "
+                f"({u['stats']['buys']} buys / {u['stats']['sells']} sells, "
+                f"fees ${u['fees']:,.2f}).\nClose a trade (manual sell, TP "
+                "ladder or SL) and this grades expectancy, profit factor "
+                "and payoff. /risk covers the open book."), RISK_KB
+    pnls = [h["total_pnl"] for h in closed]
+    wins = [p for p in pnls if p >= 0]
+    losses = [p for p in pnls if p < 0]
+    gross_win, gross_loss = sum(wins), -sum(losses)
+    expectancy = sum(pnls) / len(pnls)
+    avg_win = gross_win / len(wins) if wins else 0.0
+    avg_loss = gross_loss / len(losses) if losses else 0.0
+    pf = (f"{gross_win / gross_loss:.2f}" if gross_loss > 0
+          else "∞ (no losing close yet)")
+    payoff = f"{avg_win / avg_loss:.2f}" if avg_loss > 0 else "—"
+    winrate = len(wins) / len(closed) * 100
+    best = max(closed, key=lambda h: h["total_pnl"])
+    worst = min(closed, key=lambda h: h["total_pnl"])
+    exits = {}
+    for h in hist:
+        if h.get("side") != "BUY":
+            exits[h["side"]] = exits.get(h["side"], 0) + 1
+    exit_txt = " · ".join(f"{k}×{v}" for k, v in
+                           sorted(exits.items(), key=lambda kv: -kv[1])[:6])
+    tp_banked = sum(h.get("pnl", 0) for h in hist
+                    if str(h.get("side", "")).startswith("TP"))
+    by_chain = {}
+    for h in closed:
+        by_chain[h.get("chain", "?")] = by_chain.get(h.get("chain", "?"), 0.0) \
+            + h["total_pnl"]
+    chain_txt = " · ".join(
+        f"{CHAINS[c]['name']} ${v:+,.2f}"
+        for c, v in sorted(by_chain.items(), key=lambda kv: -kv[1])[:4])
+    avg_sells = sum(h.get("sells", 1) for h in closed) / len(closed)
+    fee_drag = (u["fees"] / (gross_win + gross_loss) * 100
+                if gross_win + gross_loss > 0 else 0.0)
+    if len(closed) < 5:
+        coach = "Sample is tiny — judge the process after 10+ closes, not one trade."
+    elif expectancy > 0 and gross_loss and gross_win / gross_loss >= 1.5:
+        coach = "Process is working on paper — protect it with /size discipline."
+    elif winrate >= 50 and avg_loss and avg_win / avg_loss < 1:
+        coach = "Wins are smaller than losses — let the ladder bank more before manual exits."
+    elif winrate < 40 and avg_loss and avg_win / avg_loss >= 2:
+        coach = "Low hit rate carried by big wins — keep clips small enough to survive the streaks."
+    elif expectancy <= 0:
+        coach = "Expectancy is negative — tighten entries or clip size before adding volume."
+    else:
+        coach = "Roughly breakeven process — one cleaner entry rule beats more trades."
+    lines = [
+        f"🔍 Trade review — {len(closed)} closed · win rate {winrate:.0f}% "
+        f"({len(wins)}W/{len(losses)}L) · realized ${sum(pnls):+,.2f}",
+        f"Expectancy ${expectancy:+,.2f}/trade · profit factor {pf} · "
+        f"payoff {payoff}",
+        f"Avg win ${avg_win:+,.2f} · avg loss ${-avg_loss:+,.2f} · "
+        f"best ${best['sym']} ${best['total_pnl']:+,.2f} · "
+        f"worst ${worst['sym']} ${worst['total_pnl']:+,.2f}",
+        f"Exits: {exit_txt} · TP rungs banked ${tp_banked:+,.2f} · "
+        f"{avg_sells:.1f} sells/close",
+        f"By chain: {chain_txt}",
+        f"Fees ${u['fees']:,.2f} ({fee_drag:.1f}% of gross win+loss movement)",
+        f"🧭 {coach}",
+        "Paper only — /risk for the open book, /export for the CSV.",
+    ]
+    return "\n".join(lines), RISK_KB
+
+
+def size_view(u, risk_pct=2.0):
+    """Risk-based clip sizing: clip whose stop-loss loss equals
+    risk_pct of equity, capped by cash. Offers to set amount/trade."""
+    _refresh_positions(u)
+    eq, s = equity(u), u["settings"]
+    if eq <= 0:
+        return "🎯 Sizing needs equity above $0 — /addbalance first.", RISK_KB
+    sl_loss_frac = 1 - s["sl_mult"]
+    if sl_loss_frac <= 0:
+        return ("🎯 Your stop-loss is at/above entry, so risk sizing "
+                "doesn't apply — /preset to pick a standard ladder."), RISK_KB
+    risk_usd = eq * risk_pct / 100
+    clip = risk_usd / sl_loss_frac
+    capped = min(clip, u["cash"])
+    table = " · ".join(
+        f"{p:g}% → ${min(eq * p / 100 / sl_loss_frac, u['cash']):,.2f}"
+        for p in (1, 2, 5))
+    tp1_profit = capped * s.get("tp1_pct", 0) / 100 * (s.get("tp1_mult", 1) - 1)
+    lines = [
+        f"🎯 Position size @ {risk_pct:g}% risk — equity ${eq:,.2f}, "
+        f"SL {(s['sl_mult'] - 1) * 100:.0f}%",
+        f"Risk budget ${risk_usd:,.2f} → clip ${clip:,.2f} "
+        f"({clip / eq * 100:.1f}% of equity)"
+        + (f", capped by cash to ${capped:,.2f}" if capped < clip else ""),
+        f"Clip table: {table}",
+        f"If TP1 ({s.get('tp1_mult', 0):g}x) fills on that clip: "
+        f"≈${tp1_profit:+,.2f} banked on the TP1 slice (before fees/impact).",
+        f"Current amount/trade ${u['amount']:,.2f}. Paper only — "
+        "/size 1 · /size 2 · /size 5.",
+    ]
+    kb_rows = [[(f"🎯 Set amount ${capped:,.2f}", f"amt:{capped:.2f}"),
+                ("🛡️ Risk Desk", "m:risk")],
+               [("🔍 Trade review", "m:review"), ("⬅️ Menu", "m:menu")]]
+    return "\n".join(lines), kb(kb_rows)
 
 
 HELP = ("✦ BX Trader — multi-chain memecoin trading.\n"
@@ -2457,6 +2694,9 @@ HELP = ("✦ BX Trader — multi-chain memecoin trading.\n"
         "/sell <CA> [pct] — sell pct% (default 100)\n"
         "/journal — journal card (trades/win rate/PnL/streak) · "
         "/export — trade history CSV\n"
+        "/risk — Risk Desk: concentration, TP/SL distance, $ at risk\n"
+        "/review — closed-trade expectancy, profit factor, payoff\n"
+        "/size [risk%] — clip sized to risk % of equity at the SL\n"
         "/reset — wipe demo\n\n"
         "Standard auto-sell ladder: 50% @ 2x · 20% @ 5x · 15% @ 10x · 10% @ 25x · 5% moonbag · SL −50%. "
         "Presets are optional.\n"
@@ -2599,6 +2839,21 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         return do_sell_cmd(u, args[0], pct)
     if cmd == "/journal":
         return journal_view(u)
+    if cmd in ("/risk", "/riskdesk"):
+        # Back-compat: /risk <preset> was the preset alias.
+        if args and args[0].lower() in PRESETS:
+            return apply_preset(u, args[0].lower()), MAIN_KB
+        return risk_view(u)
+    if cmd == "/review":
+        return review_view(u)
+    if cmd == "/size":
+        try:
+            risk_pct = parse_money(args[0].rstrip("%")) if args else 2.0
+        except ValueError:
+            return "Usage: /size [risk%] — e.g. /size 2", RISK_KB
+        if not _finite(risk_pct) or not (0.1 <= risk_pct <= 25):
+            return "Risk % must be between 0.1 and 25 — e.g. /size 2", RISK_KB
+        return size_view(u, risk_pct)
     if cmd == "/profile":
         queue_profile_card(state, chat_id, u)
         return profile_text(state, chat_id, u), MAIN_KB
@@ -2797,6 +3052,18 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
                 "To add instead: /addbalance 25"), SETBAL_KB
     if data == "m:journal":
         return journal_view(u)
+    if data == "m:risk":
+        return risk_view(u)
+    if data == "m:review":
+        return review_view(u)
+    if data.startswith("size:"):
+        try:
+            risk_pct = parse_money(data[5:])
+        except ValueError:
+            return "Usage: /size 2", RISK_KB
+        if not _finite(risk_pct) or not (0.1 <= risk_pct <= 25):
+            return "Risk % must be between 0.1 and 25.", RISK_KB
+        return size_view(u, risk_pct)
     if data == "m:profile":
         queue_profile_card(state, chat_id, u)
         return profile_text(state, chat_id, u), MAIN_KB
@@ -3487,7 +3754,7 @@ FEATURES_TEXT = """✦ BX Trader — 40-feature map
 5 /watch /alert · 6 /equity chart · 7 /leaderboard /badges
 8 /referral /call /scorecard (group-ready) · 9 /lore · 10 /export /report
 11 /sniper rules+scan · 12 /mev /slippage sim · 13 /velocity alerts
-14 /narrative · 15 /preset /risk · 16 /account multi demo
+14 /narrative · 15 /preset /risk Risk Desk+/review+/size · 16 /account multi demo
 17 /backtest · 18 /recap · 19 /compete · 20 /websync
 21 /antirug auto-exit · 22 liq/mcap warnings (card+/rug)
 23 /cluster approx · 24 /social approx · 25 /migration tracker
@@ -3746,10 +4013,10 @@ def handle_feature(state, chat_id, cmd, args, raw_text):
                 f"fee ${fee_usd(p['chainId']):,.4f}\n"
                 f"Anti-MEV tip sim: low-priority fee already modelled; "
                 f"bigger clips = more sandwich exposure."), MAIN_KB
-    if cmd == "/risk":
+    if cmd == "/risk":  # handled in handle(); kept for direct callers
         if args and args[0].lower() in PRESETS:
             return apply_preset(u, args[0].lower()), MAIN_KB
-        return presets_text(u), PRESET_KB
+        return risk_view(u)
     if cmd == "/account":
         # multi demo sub-accounts: snapshot swap
         if not args or args[0].lower() == "list":
@@ -3896,6 +4163,9 @@ COMMANDS = [
     {"command": "pnl", "description": "PnL cards: open positions + total"},
     {"command": "sell", "description": "Sell: /sell <CA> [pct]"},
     {"command": "journal", "description": "Trade journal card"},
+    {"command": "risk", "description": "Risk Desk: concentration + TP/SL distance"},
+    {"command": "review", "description": "Closed-trade expectancy + profit factor"},
+    {"command": "size", "description": "Clip size by risk %: /size 2"},
     {"command": "reset", "description": "Wipe demo to $100"},
 ] + FEATURE_COMMANDS
 
@@ -4793,6 +5063,74 @@ def selftest():
         check("/scan auto off", not state[str(chat)]["scan_auto"]["on"])
     finally:
         best_pair = _saved_bp
+
+    # --- Risk Desk: /risk + /review + /size ---
+    _st4, _chat4 = {}, 777
+    price["v"] = 0.001
+    handle(_st4, _chat4, "/setbalance 100")
+    t, k = handle(_st4, _chat4, "/risk")
+    check("/risk empty book: no open risk + size hint + buttons",
+          "No open risk" in t and "/size 2" in t
+          and any(b["callback_data"] == "m:review"
+                  for row in k["inline_keyboard"] for b in row))
+    t, k = handle(_st4, _chat4, "/review")
+    check("/review no closes: clear empty state", "no closed trades" in t)
+    t, k = handle(_st4, _chat4, "/size 2")
+    check("/size 2 on $100, SL -50%: $2 risk -> $4 clip + set button",
+          "clip $4.00" in t and "Risk budget $2.00" in t
+          and any(b["callback_data"] == "amt:4.00"
+                  for row in k["inline_keyboard"] for b in row))
+    t, k = handle(_st4, _chat4, "/size 99")
+    check("/size out-of-range rejected", "between 0.1 and 25" in t)
+    t, k = handle(_st4, _chat4, "/size abc")
+    check("/size non-number rejected", "Usage: /size" in t)
+    handle(_st4, _chat4, f"/buy {SOL} $40")
+    price["v"] = 0.0018  # 1.8x: TP1 2x is ~11% away
+    _u4 = _st4[str(_chat4)]
+    _cash4, _qty4 = _u4["cash"], _u4["positions"][sol_key]["qty"]
+    t, k = handle(_st4, _chat4, "/risk")
+    check("/risk concentration + TP/SL distance + SL-loss maths",
+          "Risk Desk" in t and "Largest $TEST" in t
+          and "TP1 2x +11% away" in t and "SL 72% below" in t
+          and "If every position fell to SL" in t
+          and "next rungs bank" in t)
+    check("/risk is read-only (cash/qty untouched)",
+          _u4["cash"] == _cash4
+          and _u4["positions"][sol_key]["qty"] == _qty4)
+    t, k = handle(_st4, _chat4, "/positions")
+    check("/positions shows next rung + SL distance",
+          "next TP1 2x (+11% away)" in t and "SL 72% below" in t)
+    t, k = handle_callback(_st4, _chat4, "m:risk")
+    check("Risk Desk menu button", "Risk Desk" in t)
+    t, k = handle_callback(_st4, _chat4, "size:5")
+    check("size: button sizes at 5% risk", "Position size @ 5% risk" in t)
+    # Closed-trade analytics: 2 wins (+10, +30), 1 loss (-8)
+    _u4["history"] += [
+        {"t": 1, "side": "TP1", "sym": "AAA", "chain": "solana", "ca": SOL,
+         "usd": 15.0, "price": 0.002, "pnl": 5.0, "fee": 0.01},
+        {"t": 2, "side": "SELL", "sym": "AAA", "chain": "solana", "ca": SOL,
+         "usd": 15.0, "price": 0.0015, "pnl": 5.0, "fee": 0.01,
+         "total_pnl": 10.0, "sells": 2},
+        {"t": 3, "side": "SELL", "sym": "BBB", "chain": "base", "ca": EVM,
+         "usd": 40.0, "price": 0.004, "pnl": 30.0, "fee": 0.02,
+         "total_pnl": 30.0, "sells": 1},
+        {"t": 4, "side": "SL", "sym": "CCC", "chain": "solana", "ca": SOL,
+         "usd": 8.0, "price": 0.0005, "pnl": -8.0, "fee": 0.01,
+         "total_pnl": -8.0, "sells": 1},
+    ]
+    t, k = handle(_st4, _chat4, "/review")
+    check("/review expectancy/PF/payoff/exit-mix maths",
+          "3 closed" in t and "win rate 67%" in t
+          and "Expectancy $+10.67/trade" in t
+          and "profit factor 5.00" in t and "payoff 2.50" in t
+          and "TP1×1" in t and "SL×1" in t
+          and "best $BBB $+30.00" in t and "worst $CCC $-8.00" in t)
+    check("/risk /review /size in command menu + help + main menu",
+          all(any(c["command"] == cmd for c in COMMANDS)
+              for cmd in ("risk", "review", "size"))
+          and "/risk" in HELP and "/review" in HELP and "/size" in HELP
+          and any(b["callback_data"] == "m:risk"
+                  for row in MAIN_KB["inline_keyboard"] for b in row))
 
     failed = [n for n, ok in checks if not ok]
     print(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed")

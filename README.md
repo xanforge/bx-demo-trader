@@ -115,3 +115,21 @@ news/airdrop stubs, rebalance, voice-text commands, profile + PnL cards.
 Approx/stub items are labelled in-bot; no auto-buy sniper, no payments,
 no speech transcription, no live whale/social/news feeds.
 Selftest: 95/95.
+
+## Risk Desk update 2026-12-25
+Paper-only portfolio analytics over the demo book (read-only, nothing trades):
+- `/risk` — Risk Desk: equity/cash/deployed split, concentration verdict,
+  largest position + top-chain exposure, per-position multiple, % of equity,
+  distance to next TP rung and to SL, overweight/near-SL/near-TP flags,
+  banked partial PnL, further loss if every position fell to SL, and gross
+  bank if every next rung fills. Menu button + refresh/review/size buttons.
+  Back-compat: `/risk <preset>` still applies a preset.
+- `/review` — closed-trade analytics: win rate, expectancy per trade,
+  profit factor, payoff ratio, avg win/loss, best/worst close, exit mix
+  (TP/SL/manual…), TP-rung banked total, sells per close, per-chain
+  realized PnL, fee drag, and one deterministic coaching line.
+- `/size [risk%]` — clip sizing from risk: the clip whose stop-loss loss
+  equals that % of equity (default 2%, range 0.1–25), capped by cash, with
+  a 1/2/5% clip table, TP1 bank estimate, and a set-amount button.
+- `/positions` now shows next TP rung + % away and SL distance per position.
+Selftest: `python3 telegram_bot.py --selftest` (190/190, 2026-12-25).
