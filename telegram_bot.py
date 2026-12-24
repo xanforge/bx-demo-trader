@@ -305,20 +305,65 @@ MAIN_KB = kb([
     [("📸 PnL Card", "m:pnl"), ("🔀 Mode: demo/live", "m:mode")],
     [("🧭 Hub (all features)", "m:hub"), ("❓ Help", "m:help")],
 ])
+# One unified BX menu (Trojan + Maestro features, deduplicated):
+# Trade / Portfolio / Discover / Tools / Settings sections.
+HUB_SECTIONS = {
+    "trade": ("⚡ Trade", [("terminal", "🖥️ Terminal"),
+                          ("limit", "⏳ Limit"), ("dca", "🔁 DCA"),
+                          ("copy", "🪞 Copy trade"),
+                          ("sniper", "🎯 Sniper"),
+                          ("perps", "📈 Perps (demo)")]),
+    "portfolio": ("💼 Portfolio", [("portfolio", "💼 Portfolio"),
+                                  ("positions", "📊 Positions"),
+                                  ("wallets", "👛 Wallets 🔒"),
+                                  ("multiwallet", "👛 Multi-wallet"),
+                                  ("withdraw", "💸 Withdraw 🔒"),
+                                  ("bridge", "🌉 Bridge 🔒")]),
+    "discover": ("🔎 Discover", [("trending", "🔥 Trending"),
+                                ("newpairs", "🆕 New pairs"),
+                                ("watchlist", "👁️ Watchlist"),
+                                ("rewards", "🎁 Rewards")]),
+    "tools": ("🧰 Tools", [("security", "🛡️ Anti-rug / security"),
+                          ("tracker", "🐋 Wallet tracker"),
+                          ("risk", "🛡️ Risk Desk"),
+                          ("review", "🔍 Trade review")]),
+    "settings": ("⚙️ Settings", [("settings", "⚙️ Settings"),
+                                ("presets", "🎛️ Presets"),
+                                ("gas", "⛽ Gas / slippage / MEV")]),
+}
 HUB_KB = kb([
-    [("📊 Positions", "hub:positions"), ("💼 Portfolio", "hub:portfolio")],
-    [("⏳ Limit", "hub:limit"), ("🔁 DCA", "hub:dca")],
-    [("🪞 Copy", "hub:copy"), ("👁️ Watchlist", "hub:watchlist")],
-    [("🎁 Rewards", "hub:rewards"), ("🔥 Trending", "hub:trending")],
-    [("👛 Wallets", "hub:wallets"), ("📈 Perps", "hub:perps")],
-    [("🖥️ Terminal", "hub:terminal"), ("💸 Withdraw", "hub:withdraw")],
-    [("🌉 Bridge", "hub:bridge"), ("⚙️ Settings", "hub:settings")],
-    [("🔀 Mode: demo/live", "m:mode"), ("⬅️ Menu", "m:menu")],
+    [("⚡ Trade", "hubsec:trade"), ("💼 Portfolio", "hubsec:portfolio")],
+    [("🔎 Discover", "hubsec:discover"), ("🧰 Tools", "hubsec:tools")],
+    [("⚙️ Settings", "hubsec:settings"), ("🔀 Mode: demo/live", "m:mode")],
+    [("⬅️ Menu", "m:menu")],
 ])
+
+
+def section_kb(section):
+    feats = HUB_SECTIONS[section][1]
+    rows = [[(label, f"hub:{feat}") for feat, label in feats[i:i + 2]]
+            for i in range(0, len(feats), 2)]
+    rows.append([("🧭 Hub", "m:hub"), ("⬅️ Menu", "m:menu")])
+    return kb(rows)
 SETTINGS_KB = kb([
     [("⚙️ Presets", "m:presets"), ("🎯 Set amount", "m:amount")],
     [("🔀 Mode: demo/live", "m:mode"), ("📸 PnL display", "m:pnl")],
     [("🧭 Hub", "m:hub"), ("⬅️ Menu", "m:menu")],
+])
+PERPS_KB = kb([
+    [("🟢 Long", "perp:long"), ("🔴 Short", "perp:short")],
+    [("📊 Positions", "perp:positions"), ("⏳ Orders", "perp:orders")],
+    [("👛 Wallets 🔒", "perp:wallets"), ("👁️ Watchlist", "perp:watchlist")],
+    [("🖥️ Terminal", "perp:terminal"), ("🌉 Bridge 🔒", "perp:bridge")],
+    [("⚙️ Settings", "perp:settings"), ("🧭 Hub", "m:hub")],
+    [("⬅️ Menu", "m:menu")],
+])
+PERP_SETTINGS_KB = kb([
+    [("Lev cap 5x", "perpset:lev:5"), ("Lev cap 10x", "perpset:lev:10"),
+     ("Lev cap 20x", "perpset:lev:20")],
+    [("Isolated margin", "perpset:margin:isolated"),
+     ("Cross margin (demo)", "perpset:margin:cross")],
+    [("📈 Perps", "hub:perps"), ("🧭 Hub", "m:hub")],
 ])
 MODE_KB = kb([
     [("🟢 Demo (paper)", "mode:demo"), ("🔴 Switch to live…", "mode:live")],
@@ -1019,6 +1064,9 @@ def fresh_user():
             "copy_target": "", "comp": {}, "referrals": 0, "exported": False,
             "pnl_last_ref": "",
             "mode": "demo", "mode_confirm_pending": False,
+            "perps": [], "perp_seq": 0,
+            "perp_settings": {"lev_cap": 20, "margin_mode": "isolated",
+                              "tp_default": 0, "sl_default": 0},
             "user_id": None, "username": "", "first_seen": None,
             "last_seen": None, "messages": 0,
             "stats": {"buys": 0, "sells": 0, "wins": 0, "losses": 0,
@@ -1986,17 +2034,20 @@ def chains_text():
 
 def balance_text(u):
     in_pos = sum(p["qty"] * p.get("price", p["avg"]) for p in u["positions"].values())
-    eq = u["cash"] + in_pos
+    perp_val = sum(_perp_value(x) for x in u.get("perps", []))
+    eq = u["cash"] + in_pos + perp_val
     return (f"{mode_label(u)} · 💰 Equity ${eq:,.2f} (started ${u['start']:,.2f}, "
             f"PnL ${eq - u['start']:+,.2f})\n"
             f"Cash ${u['cash']:,.2f} · In positions ${in_pos:,.2f}\n"
             f"Realized ${u['realized']:+,.2f} · Fees paid ${u['fees']:,.4f}\n"
-            f"Amount/trade ${u['amount']:,.2f}")
-
+            + (f"Perps {len(u.get('perps', []))} open · value "
+               f"${perp_val:,.2f}\n" if u.get("perps") else "")
+            + f"Amount/trade ${u['amount']:,.2f}")
 
 def equity(u):
     return u["cash"] + sum(p["qty"] * p.get("price", p["avg"])
-                           for p in u["positions"].values())
+                           for p in u["positions"].values()) \
+        + sum(_perp_value(p) for p in u.get("perps", []))
 
 
 def parse_money(s):
@@ -2765,26 +2816,388 @@ def size_view(u, risk_pct=2.0):
 
 
 
+
+# ---------- Demo perps (paper long/short) ----------
+# Mark price = DexScreener SPOT price for the token (stated in-bot; it is
+# a spot proxy, not a perp index/funding market — no funding modelled).
+# Leverage capped 1-20x. Live perps are gated: live mode + secure
+# external credential setup only, never keys in chat, no fake fills.
+
+PERP_MAX_LEV = 20
+PERP_FEE = 0.0005          # simulated 0.05% of notional, open + close
+PERP_MMR = 0.005           # maintenance margin assumption for liq estimate
+
+
+def _perp_dir(p):
+    return 1 if p["side"] == "long" else -1
+
+
+def _perp_pnl(p, mark=None):
+    mark = p.get("mark", p["entry"]) if mark is None else mark
+    return p["qty"] * (mark - p["entry"]) * _perp_dir(p)
+
+
+def _perp_value(p):
+    """Margin + unrealized PnL, floored at 0 (loss capped at margin)."""
+    return max(0.0, p["margin"] + _perp_pnl(p))
+
+
+def _perp_liq_price(side, entry, lev):
+    """Liquidation estimate: adverse move of ~1/lev less maintenance
+    margin. Estimate only — real venues differ."""
+    if side == "long":
+        return entry * (1 - 1 / lev + PERP_MMR)
+    return entry * (1 + 1 / lev - PERP_MMR)
+
+
+def _perp_refresh(u):
+    stale = 0
+    for p in u.get("perps", []):
+        try:
+            pair = best_pair(p["ca"], chain=p["chain"])
+            price = float(pair["priceUsd"]) if pair else 0
+            if _finite(price) and price > 0:
+                p["mark"] = price
+            else:
+                stale += 1
+        except Exception:
+            stale += 1
+    return stale
+
+
+def _perp_close(u, p, pct, tag="CLOSE"):
+    """Close pct% at stored mark. Returns (pnl, returned_cash)."""
+    frac = pct / 100
+    pnl = _perp_pnl(p) * frac
+    margin_part = p["margin"] * frac
+    fee = p["qty"] * frac * p.get("mark", p["entry"]) * PERP_FEE
+    returned = max(0.0, margin_part + pnl - fee)
+    u["cash"] += returned
+    u["fees"] += fee
+    u["realized"] += pnl - fee
+    u["history"].append({"t": int(time.time()), "side": f"PERP-{tag}",
+                         "sym": p["sym"], "chain": p["chain"],
+                         "ca": p["ca"], "usd": round(returned, 4),
+                         "price": p.get("mark", p["entry"]),
+                         "pnl": round(pnl - fee, 4), "fee": round(fee, 4)})
+    if pct >= 100:
+        u["perps"] = [x for x in u["perps"] if x["id"] != p["id"]]
+    else:
+        p["qty"] *= (1 - frac)
+        p["margin"] *= (1 - frac)
+    return pnl - fee, returned
+
+
+def _check_perps(u):
+    """Refresh marks; auto-close on liquidation/TP/SL. Returns messages.
+    Demo only — caller must not run this in live mode."""
+    msgs = []
+    _perp_refresh(u)
+    for p in list(u.get("perps", [])):
+        mark, d = p.get("mark", p["entry"]), _perp_dir(p)
+        liq = _perp_liq_price(p["side"], p["entry"], p["lev"])
+        hit = None
+        if (d > 0 and mark <= liq) or (d < 0 and mark >= liq):
+            hit = "LIQ"
+        elif p.get("tp") and ((d > 0 and mark >= p["tp"])
+                              or (d < 0 and mark <= p["tp"])):
+            hit = "TP"
+        elif p.get("sl") and ((d > 0 and mark <= p["sl"])
+                              or (d < 0 and mark >= p["sl"])):
+            hit = "SL"
+        if hit:
+            pnl, returned = _perp_close(u, p, 100, hit)
+            msgs.append(f"📈 Perp {hit}: {p['side']} ${p['sym']} "
+                        f"{p['lev']:g}x closed @ ${mark:.6g}, "
+                        f"PnL ${pnl:+,.2f}, returned ${returned:,.2f} "
+                        f"(🟢 DEMO paper)")
+    return msgs
+
+
+def perps_view(u):
+    msgs = _check_perps(u) if mode_of(u) == "demo" else []
+    lines = [f"📈 Perps · {mode_label(u)} — paper long/short, "
+             f"leverage 1–{PERP_MAX_LEV}x"]
+    lines += msgs
+    if u.get("perps"):
+        for p in u["perps"]:
+            mark = p.get("mark", p["entry"])
+            pnl = _perp_pnl(p)
+            liq = _perp_liq_price(p["side"], p["entry"], p["lev"])
+            dist = abs(mark / liq - 1) * 100 if liq else 0
+            lines.append(
+                f"#{p['id']} {p['side'].upper()} ${p['sym']} "
+                f"[{CHAINS[p['chain']]['name']}] {p['lev']:g}x · margin "
+                f"${p['margin']:,.2f} · entry ${p['entry']:.6g} · mark "
+                f"${mark:.6g} · PnL ${pnl:+,.2f} "
+                f"({pnl / p['margin'] * 100:+.1f}% on margin)\n"
+                f"  liq ≈${liq:.6g} ({dist:.1f}% away)"
+                + (f" · TP ${p['tp']:.6g}" if p.get("tp") else "")
+                + (f" · SL ${p['sl']:.6g}" if p.get("sl") else ""))
+    else:
+        lines.append("No open perp positions.")
+    lines.append(
+        "Mark = DexScreener spot price (proxy, not a perp index; no "
+        "funding modelled). Fee sim 0.05% of notional open+close.\n"
+        "/perps long <CA> <margin$> <lev>x [tp%] [sl%]\n"
+        "/perps short <CA> <margin$> <lev>x [tp%] [sl%]\n"
+        "/perps close <id> [pct] — close/reduce.\n"
+        "⚠️ Leverage magnifies losses: at 20x a ~5% adverse move "
+        "liquidates. Loss is capped at margin in demo. Live perps are "
+        "gated (secure external setup only, never keys in chat).")
+    return "\n".join(lines), PERPS_KB
+
+
+def perps_cmd(u, args):
+    if mode_of(u) == "live":
+        return live_refusal(u, "perps trade")
+    if not args or args[0].lower() in ("list", "positions"):
+        return perps_view(u)
+    if args[0].lower() in ("orders", "wallets", "watchlist", "bridge"):
+        return perp_route({}, 0, u, args[0].lower())
+    if args[0].lower() == "terminal":
+        return perp_terminal_view(u, args[1] if len(args) > 1 else None)
+    if args[0].lower() == "settings":
+        ps = _perp_settings(u)
+        if len(args) >= 3:
+            key, val = args[1].lower(), args[2].lower()
+            try:
+                if key in ("levcap", "lev_cap", "leverage"):
+                    ps["lev_cap"] = max(1, min(PERP_MAX_LEV, float(val.rstrip("x"))))
+                elif key == "margin" and val in ("isolated", "cross"):
+                    ps["margin_mode"] = val
+                elif key == "slippage":
+                    u["slippage_pct"] = max(1, min(50, float(val.rstrip("%"))))
+                elif key == "tp":
+                    ps["tp_default"] = max(0, float(val.rstrip("%")))
+                elif key == "sl":
+                    ps["sl_default"] = max(0, float(val.rstrip("%")))
+            except ValueError:
+                pass
+        return perp_settings_view(u)
+    action = args[0].lower()
+    if action == "close":
+        if len(args) < 2 or not args[1].lstrip("#").isdigit():
+            return "Usage: /perps close <id> [pct]", PERPS_KB
+        pid = int(args[1].lstrip("#"))
+        try:
+            pct = float(args[2].rstrip("%")) if len(args) > 2 else 100.0
+        except ValueError:
+            return "Usage: /perps close <id> [pct]", PERPS_KB
+        if not _finite(pct) or not (0 < pct <= 100):
+            return "Close percent must be between 0 and 100.", PERPS_KB
+        _perp_refresh(u)
+        p = next((x for x in u.get("perps", []) if x["id"] == pid), None)
+        if not p:
+            return f"No open perp #{pid}. /perps lists positions.", PERPS_KB
+        sym, side = p["sym"], p["side"]
+        pnl, returned = _perp_close(u, p, pct)
+        return (f"🟢 DEMO (paper) — perp {side} ${sym} #{pid} closed "
+                f"{pct:.0f}% · PnL ${pnl:+,.2f} · returned "
+                f"${returned:,.2f} · cash ${u['cash']:,.2f}"), PERPS_KB
+    if action not in ("long", "short") or len(args) < 4:
+        return perps_view(u)
+    try:
+        margin = parse_money(args[2])
+        lev = float(args[3].lower().rstrip("x"))
+        tp_pct = float(args[4].rstrip("%")) if len(args) > 4 else 0.0
+        sl_pct = float(args[5].rstrip("%")) if len(args) > 5 else 0.0
+    except ValueError:
+        return ("Usage: /perps long|short <CA> <margin$> <lev>x "
+                "[tp%] [sl%]"), PERPS_KB
+    if not _finite(margin) or margin <= 0:
+        return "Margin must be above $0.", PERPS_KB
+    _cap = min(PERP_MAX_LEV, _perp_settings(u)["lev_cap"])
+    if not _finite(lev) or not (1 <= lev <= _cap):
+        return (f"⚠️ Leverage must be 1–{_cap:g}x (your cap; hard max "
+                f"{PERP_MAX_LEV}x — /perps settings levcap). Higher "
+                "leverage liquidates on tiny moves."), PERPS_KB
+    if not tp_pct:
+        tp_pct = _perp_settings(u)["tp_default"]
+    if not sl_pct:
+        sl_pct = _perp_settings(u)["sl_default"]
+    if tp_pct < 0 or sl_pct < 0 or tp_pct >= 100 and action == "short":
+        return "TP/SL % must be positive (short TP under 100%).", PERPS_KB
+    if sl_pct and sl_pct >= 100 / lev:
+        return (f"⚠️ SL {sl_pct:g}% is beyond liquidation at {lev:g}x "
+                f"(~{100 / lev:.1f}% adverse move) — tighten the SL or "
+                "lower leverage."), PERPS_KB
+    pair = best_pair(args[1])
+    if not pair:
+        return "No pair found for that CA on supported chains.", PERPS_KB
+    chain = pair["chainId"]
+    ca = norm_ca(chain, pair["baseToken"]["address"])
+    entry = float(pair["priceUsd"])
+    if not _finite(entry) or entry <= 0:
+        return "Price feed returned an invalid price — try again.", PERPS_KB
+    notional = margin * lev
+    fee = notional * PERP_FEE
+    if margin + fee > u["cash"]:
+        return (f"Not enough demo cash: need ${margin + fee:,.2f} "
+                f"(margin + fee), have ${u['cash']:,.2f}."), PERPS_KB
+    d = 1 if action == "long" else -1
+    u["cash"] -= margin + fee
+    u["fees"] += fee
+    u["perp_seq"] = u.get("perp_seq", 0) + 1
+    p = {"id": u["perp_seq"], "side": action,
+         "sym": pair["baseToken"]["symbol"], "chain": chain, "ca": ca,
+         "margin": margin, "lev": lev, "entry": entry, "mark": entry,
+         "qty": notional / entry,
+         "tp": entry * (1 + d * tp_pct / 100) if tp_pct else None,
+         "sl": entry * (1 - d * sl_pct / 100) if sl_pct else None,
+         "opened_at": time.time()}
+    u.setdefault("perps", []).append(p)
+    liq = _perp_liq_price(action, entry, lev)
+    warn = ("\n🚨 High leverage: a ~"
+            f"{100 / lev:.1f}% adverse move liquidates this position."
+            if lev >= 10 else
+            f"\n⚠️ {lev:g}x leverage: ~{100 / lev:.0f}% adverse move "
+            "liquidates." if lev >= 5 else "")
+    return (f"🟢 DEMO (paper) — perp {action.upper()} "
+            f"${p['sym']} [{CHAINS[chain]['name']}] #{p['id']} · "
+            f"margin ${margin:,.2f} · {lev:g}x · notional "
+            f"${notional:,.2f} · entry ${entry:.6g} "
+            f"(DexScreener spot mark)\n"
+            f"Liq ≈${liq:.6g}"
+            + (f" · TP ${p['tp']:.6g}" if p["tp"] else "")
+            + (f" · SL ${p['sl']:.6g}" if p["sl"] else "")
+            + f" · fee ${fee:,.4f} · cash ${u['cash']:,.2f}{warn}\n"
+            "/perps lists · /perps close "
+            f"{p['id']} closes."), PERPS_KB
+
+
+
+def _perp_settings(u):
+    ps = u.setdefault("perp_settings", {})
+    for k, v in (("lev_cap", 20), ("margin_mode", "isolated"),
+                 ("tp_default", 0), ("sl_default", 0)):
+        ps.setdefault(k, v)
+    return ps
+
+
+def perp_settings_view(u):
+    ps = _perp_settings(u)
+    return (f"⚙️ Perps settings · {mode_label(u)}\n"
+            f"Leverage cap {ps['lev_cap']:g}x (hard max {PERP_MAX_LEV}x) · "
+            f"margin mode {ps['margin_mode']} (demo)\n"
+            f"Slippage tolerance (sim) {u.get('slippage_pct', 15):g}% · "
+            f"TP default {ps['tp_default']:g}% · SL default "
+            f"{ps['sl_default']:g}% (0 = none; applied when a trade "
+            "omits TP/SL)\n"
+            "/perps settings levcap <1-20> · margin isolated|cross · "
+            "slippage <1-50> · tp <pct> · sl <pct>\n"
+            "⚠️ Cross margin shares the demo pool across positions; "
+            "liquidation estimate maths is unchanged in demo."
+            ), PERP_SETTINGS_KB
+
+
+def perp_terminal_view(u, ca=None):
+    ps = _perp_settings(u)
+    lines = [f"🖥️ Perps terminal · {mode_label(u)}"]
+    pair = None
+    if ca:
+        pair = best_pair(ca)
+    elif u.get("perps"):
+        p0 = u["perps"][0]
+        pair = best_pair(p0["ca"], chain=p0["chain"])
+    if pair:
+        lines.append(
+            f"${pair['baseToken']['symbol']} "
+            f"[{CHAINS[pair['chainId']]['name']}] mark "
+            f"${float(pair['priceUsd']):.6g} (DexScreener spot proxy — "
+            "not a perp index)\n"
+            f"Liq ${(pair.get('liquidity') or {}).get('usd', 0):,.0f} · "
+            f"24h vol ${(pair.get('volume') or {}).get('h24', 0):,.0f}")
+    else:
+        lines.append("No market selected — /perps terminal <CA> loads a "
+                     "mark price, or open a position first.")
+    lines.append("Funding rate: unavailable (no real funding source "
+                 "wired — not invented, not modelled).")
+    lines.append(
+        f"Controls: leverage cap {ps['lev_cap']:g}x · margin "
+        f"{ps['margin_mode']} · size = margin$ you enter · TP default "
+        f"{ps['tp_default']:g}% · SL default {ps['sl_default']:g}% · "
+        f"slippage sim {u.get('slippage_pct', 15):g}%\n"
+        "/perps long|short <CA> <margin$> <lev>x [tp%] [sl%] · "
+        "/perps settings adjusts controls.\n"
+        "⚠️ Leverage magnifies losses; live perps gated.")
+    return "\n".join(lines), PERPS_KB
+
+
+def perp_orders_view(u):
+    lines = [f"⏳ Perps orders · {mode_label(u)}"]
+    attached = [p for p in u.get("perps", []) if p.get("tp") or p.get("sl")]
+    if attached:
+        for p in attached:
+            lines.append(f"#{p['id']} {p['side']} ${p['sym']}"
+                         + (f" · TP ${p['tp']:.6g}" if p.get("tp") else "")
+                         + (f" · SL ${p['sl']:.6g}" if p.get("sl") else ""))
+    else:
+        lines.append("No TP/SL orders attached to open perps.")
+    lines.append("TP/SL attach at open: /perps long <CA> <margin> <lev>x "
+                 "[tp%] [sl%]. Checked every 15s in demo. Spot limit/DCA "
+                 "orders: /orders.")
+    return "\n".join(lines), PERPS_KB
+
+
+def perp_route(state, chat_id, u, sub):
+    """Perps sub-menu routing: long/short/positions/orders/wallets/
+    watchlist/terminal/bridge/settings."""
+    if sub in ("long", "short"):
+        if mode_of(u) == "live":
+            return live_refusal(u, "perps trade")
+        u["pending_input"] = f"perp_{sub}"
+        ps = _perp_settings(u)
+        return (f"{'🟢 Long' if sub == 'long' else '🔴 Short'} · "
+                f"{mode_label(u)} — send: <CA> <margin$> <lev>x "
+                f"[tp%] [sl%]\nExample: <CA> 10 5x 20 10 · leverage "
+                f"cap {ps['lev_cap']:g}x · margin {ps['margin_mode']}\n"
+                "⚠️ Leverage magnifies losses. Or use "
+                f"/perps {sub} <CA> <margin$> <lev>x directly."
+                ), PERPS_KB
+    if sub == "positions":
+        return perps_view(u)
+    if sub == "orders":
+        return perp_orders_view(u)
+    if sub == "wallets":
+        return hub_route(state, chat_id, u, "wallets")
+    if sub == "watchlist":
+        return watchlist_text(u), PERPS_KB
+    if sub == "terminal":
+        return perp_terminal_view(u)
+    if sub == "bridge":
+        return hub_route(state, chat_id, u, "bridge")
+    if sub == "settings":
+        return perp_settings_view(u)
+    return perps_view(u)
+
+
 # ---------- Trojan-style hub menu ----------
 # Menu parity, honest scope: demo/paper features run for real on the
 # demo book; live-only/risky features (wallets, perps, withdraw, bridge,
 # live copy) are gated entries that refuse clearly — no fake fills,
 # balances, rewards, or payouts, and never keys/seeds in chat.
 
-HUB_FEATURES = ("positions", "portfolio", "limit", "dca", "copy",
-                "watchlist", "rewards", "trending", "wallets", "perps",
-                "terminal", "withdraw", "bridge", "settings")
+HUB_FEATURES = tuple(feat for _, feats in HUB_SECTIONS.values()
+                     for feat, _ in feats)
 
 
 def hub_view(u):
-    return (f"🧭 BX Hub · {mode_label(u)}\n"
-            "Working demo: positions · portfolio · limit · DCA · copy "
-            "(settings) · watchlist · rewards (XP/badges) · trending · "
-            "terminal · settings.\n"
-            "Gated (live-only, not configured): wallets · perps · "
-            "withdraw · bridge — tap for the safe flow.\n"
-            "Demo is the default; live needs /mode live + typed "
-            "CONFIRM LIVE. Never send keys/seed phrases in chat."), HUB_KB
+    lines = [f"🧭 BX Hub — one menu · {mode_label(u)}"]
+    for title, feats in HUB_SECTIONS.values():
+        lines.append(title + ": " + " · ".join(
+            label.split(" ", 1)[-1] for _, label in feats))
+    lines.append("🔒 = gated live-only (not configured, refuses safely). "
+                 "Everything else works in demo. Demo is the default; "
+                 "live needs /mode live + typed CONFIRM LIVE. Never "
+                 "send keys/seed phrases in chat.")
+    return "\n".join(lines), HUB_KB
+
+
+def hub_section_view(u, section):
+    title, feats = HUB_SECTIONS[section]
+    return (f"{title} · {mode_label(u)}\n"
+            + " · ".join(label for _, label in feats)), section_kb(section)
 
 
 def gated_view(u, feature, detail):
@@ -2851,11 +3264,7 @@ def hub_route(state, chat_id, u, feature):
             "A live wallet would be connected only via secure external "
             "setup, which is not configured.")
     if feature == "perps":
-        return gated_view(
-            u, "Perps",
-            "No perpetuals backend is configured — this bot trades demo "
-            "spot only, with no leverage. Perps orders cannot be placed "
-            "in demo or live mode in this build.")
+        return perps_cmd(u, [])
     if feature == "terminal":
         sa = u.get("scan_auto") or {}
         return (f"🖥️ Terminal · {mode_label(u)}\n"
@@ -2894,6 +3303,65 @@ def hub_route(state, chat_id, u, feature):
                 f"{'ON' if u.get('wick') else 'off'}\n"
                 "/preset · /setamount 5 · /mode · /trail 30 · "
                 "/breakeven · /antirug · /wick"), SETTINGS_KB
+    if feature == "sniper":
+        sn = u.get("sniper") or {}
+        return (f"🎯 Sniper / new pairs · {mode_label(u)}\n"
+                f"Rules {'ON' if sn.get('on') else 'off'}: liq ≥ "
+                f"${sn.get('minliq', 10000):,.0f} + rug < "
+                f"{sn.get('maxrug', 50)}.\n"
+                "/sniper on|off · /sniper scan — scan now · /scan new — "
+                "fresh pairs · /scan auto on — fresh-pair alerts.\n"
+                "Auto-buy is NOT armed (demo safety); taps buy paper "
+                "only in demo mode. Live sniping is gated."), section_kb("trade")
+    if feature == "newpairs":
+        return scanner(u, "new")
+    if feature == "security":
+        return (f"🛡️ Anti-rug / security · {mode_label(u)}\n"
+                f"Anti-rug auto-exit {'ON' if u.get('antirug') else 'off'} "
+                "(/antirug on|off — exits if liquidity drops >50% from "
+                "buy).\n/rug <CA> rug/lore/insider scores · /honeypot "
+                "<CA> honeypot/tax check · paste any CA for the full "
+                "intel card (holders/top10, mint/freeze, LP lock/burn, "
+                "dev holdings, risk flags).\nNo check guarantees a "
+                "token is safe."), section_kb("tools")
+    if feature == "tracker":
+        whales = u.get("whales") or []
+        return (f"🐋 Wallet tracker · {mode_label(u)}\n"
+                + (f"Tracking {len(whales)} public wallet(s): "
+                   + ", ".join(w[:20] + "…" for w in whales[:5]) + "\n"
+                   if whales else "No wallets tracked yet.\n")
+                + "/whale add <public wallet address> · /whale lists. "
+                  "Public addresses only — never a private key or seed "
+                  "phrase. Demo list; live wallet-tx feed is not wired."
+                ), section_kb("tools")
+    if feature == "risk":
+        return risk_view(u)
+    if feature == "review":
+        return review_view(u)
+    if feature == "presets":
+        return presets_text(u), PRESET_KB
+    if feature == "gas":
+        return (f"⛽ Gas / slippage / MEV · {mode_label(u)}\n"
+                f"Slippage tolerance (sim) {u.get('slippage_pct', 15):g}% "
+                "— /slippage <1-50> sets it.\n"
+                "Simulated fees/trade: Solana 0.0001 SOL · Ethereum "
+                "~$1.50 · Tron ~$0.50 · most L2s/alt-L1s $0.02–$0.10 "
+                "(/chains for all). Fill impact is modelled from clip "
+                "size vs pool liquidity, capped by slippage tolerance.\n"
+                "/mev <CA> [usd] — MEV/slippage simulation for a clip. "
+                "Live priority-fee/MEV protection needs a configured "
+                "signer (gated)."), section_kb("settings")
+    if feature == "multiwallet":
+        accts = ["main"] + list((u.get("accounts") or {}).keys())
+        return (f"👛 Multi-wallet · {mode_label(u)}\n"
+                f"Demo accounts: {', '.join(accts)} "
+                f"(active: {u.get('active_acct', 'main')}).\n"
+                "/account new <name> · /account switch <name> · "
+                "/account list — separate demo books.\n"
+                "Live multi-wallet is gated: no real wallet is "
+                "connected, and keys/seeds are never accepted in chat; "
+                "live wallets only via secure external setup."
+                ), section_kb("portfolio")
     return hub_view(u)
 
 
@@ -2971,6 +3439,13 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
             return ("✖️ Live switch cancelled — still 🟢 DEMO (paper). "
                     "/mode live restarts the confirmation."), MODE_KB
         # a command cancels the pending confirmation, then runs normally
+    if u.get("pending_input") in ("perp_long", "perp_short"):
+        _side = u["pending_input"][5:]
+        u["pending_input"] = ""
+        if text.strip().startswith("/"):
+            pass  # command cancels the prompt, runs normally below
+        else:
+            return perps_cmd(u, [_side] + text.strip().split())
     if u.get("pending_input") == "addbalance":
         if text.strip().startswith("/"):
             u["pending_input"] = ""  # any command cancels the prompt
@@ -3008,8 +3483,11 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         return chains_text(), MAIN_KB
     if cmd in ("/hub", "/trojan"):
         return hub_view(u)
-    if cmd in ("/portfolio", "/rewards", "/wallets", "/wallet", "/perps",
-               "/terminal", "/withdraw", "/bridge", "/settings"):
+    if cmd == "/perps":
+        return perps_cmd(u, args)
+    if cmd in ("/portfolio", "/rewards", "/wallets", "/wallet",
+               "/terminal", "/withdraw", "/bridge", "/settings",
+               "/security", "/tracker", "/gas", "/multiwallet"):
         return hub_route(state, chat_id, u,
                          {"wallet": "wallets"}.get(cmd[1:], cmd[1:]))
     if cmd == "/mode":
@@ -3299,8 +3777,22 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
         return chains_text(), MAIN_KB
     if data == "m:hub":
         return hub_view(u)
+    if data.startswith("hubsec:"):
+        section = data[7:]
+        return hub_section_view(u, section) if section in HUB_SECTIONS \
+            else hub_view(u)
     if data.startswith("hub:"):
         return hub_route(state, chat_id, u, data[4:])
+    if data.startswith("perp:"):
+        return perp_route(state, chat_id, u, data[5:])
+    if data.startswith("perpset:"):
+        ps = _perp_settings(u)
+        _, key, val = data.split(":", 2)
+        if key == "lev":
+            ps["lev_cap"] = max(1, min(PERP_MAX_LEV, float(val)))
+        elif key == "margin" and val in ("isolated", "cross"):
+            ps["margin_mode"] = val
+        return perp_settings_view(u)
     if data == "m:mode":
         return mode_view(u)
     if data == "mode:demo":
@@ -3525,6 +4017,14 @@ def auto_sell_loop(state):
                         try:
                             send(int(chat_id), msg, MAIN_KB)
                             flush_card(int(chat_id), u)
+                        except Exception:
+                            pass
+                # Demo perps TP/SL/liquidation checks (paused in live)
+                if not _live and u.get("perps"):
+                    for _msg in _check_perps(u):
+                        changed = True
+                        try:
+                            send(int(chat_id), _msg, MAIN_KB)
                         except Exception:
                             pass
                 # Watchlist ±20% alerts (baseline resets after alert)
@@ -4472,11 +4972,17 @@ COMMANDS = [
     {"command": "copy", "description": "Copy demo settings: /copy <name>"},
     {"command": "rewards", "description": "Rewards: quests XP + badges"},
     {"command": "wallets", "description": "Wallets (demo only, gated live)"},
-    {"command": "perps", "description": "Perps (gated, not configured)"},
+    {"command": "perps", "description": "Demo perps long/short (live gated)"},
     {"command": "terminal", "description": "Terminal dashboard"},
     {"command": "withdraw", "description": "Withdraw (gated, demo cash is paper)"},
     {"command": "bridge", "description": "Bridge (gated, not configured)"},
     {"command": "settings", "description": "Settings: preset, ladder, mode"},
+    {"command": "sniper", "description": "Sniper rules + scan (no auto-buy)"},
+    {"command": "newpairs", "description": "Fresh pairs scanner"},
+    {"command": "security", "description": "Anti-rug / security checks"},
+    {"command": "tracker", "description": "Wallet tracker (public addresses)"},
+    {"command": "gas", "description": "Gas / slippage / MEV settings"},
+    {"command": "multiwallet", "description": "Multi-wallet (demo accounts)"},
     {"command": "reset", "description": "Wipe demo to $100"},
 ] + FEATURE_COMMANDS
 
@@ -5512,14 +6018,37 @@ def selftest():
     t, k = handle(_st6, _chat6, "/hub")
     _hub_btns = [b["callback_data"] for row in k["inline_keyboard"]
                  for b in row]
-    check("hub menu lists all 13 Trojan features + mode",
-          all(f"hub:{f}" in _hub_btns for f in HUB_FEATURES)
-          and "m:mode" in _hub_btns and "DEMO (paper)" in t)
+    check("unified hub: 5 sections + mode, deduped feature map",
+          all(f"hubsec:{sec}" in _hub_btns for sec in HUB_SECTIONS)
+          and "m:mode" in _hub_btns and "DEMO (paper)" in t
+          and len(HUB_FEATURES) == len(set(HUB_FEATURES))
+          and all(f in t for f in ("Trade", "Portfolio", "Discover",
+                                   "Tools", "Settings")))
+    _sec_btns = []
+    for _sec in HUB_SECTIONS:
+        _st, _sk = handle_callback(_st6, _chat6, f"hubsec:{_sec}")
+        _sec_btns += [b["callback_data"] for row in _sk["inline_keyboard"]
+                      for b in row]
+    check("every unified feature reachable from its section",
+          all(f"hub:{f}" in _sec_btns for f in HUB_FEATURES))
     _routes = {}
     for _f in HUB_FEATURES:
-        if _f == "trending":
+        if _f in ("trending", "newpairs"):
             continue  # needs feed fake, below
         _routes[_f] = handle_callback(_st6, _chat6, f"hub:{_f}")[0]
+    check("Maestro routes: sniper/security/tracker/gas/multiwallet",
+          "Sniper" in _routes["sniper"]
+          and "Auto-buy is NOT armed" in _routes["sniper"]
+          and "Anti-rug" in _routes["security"]
+          and "Wallet tracker" in _routes["tracker"]
+          and "never a private key" in _routes["tracker"]
+          and "Gas / slippage / MEV" in _routes["gas"]
+          and "Multi-wallet" in _routes["multiwallet"]
+          and "Demo accounts" in _routes["multiwallet"]
+          and "Live multi-wallet is gated" in _routes["multiwallet"]
+          and "Risk Desk" in _routes["risk"]
+          and "Trade review" in _routes["review"]
+          and "preset" in _routes["presets"].lower())
     check("hub working demo: positions/portfolio/limit/dca",
           "Positions" in _routes["positions"]
           and "Portfolio" in _routes["portfolio"]
@@ -5534,9 +6063,10 @@ def selftest():
           and "Settings" in _routes["settings"]
           and "Ladder" in _routes["settings"])
     _cash6, _pos6 = _u6["cash"], dict(_u6["positions"])
-    check("hub gated: wallets/perps/withdraw/bridge refuse clearly",
+    check("hub gated: wallets/withdraw/bridge refuse; perps = demo desk",
           all("gated" in _routes[f] and "Nothing was executed" in _routes[f]
-              for f in ("wallets", "perps", "withdraw", "bridge"))
+              for f in ("wallets", "withdraw", "bridge"))
+          and "paper long/short" in _routes["perps"]
           and "never ask for a private key" in _routes["wallets"]
           and "cannot be withdrawn" in _routes["withdraw"])
     check("gated routes change no cash/positions/orders",
@@ -5547,12 +6077,16 @@ def selftest():
     try:
         t, k = handle_callback(_st6, _chat6, "hub:trending")
         check("hub trending routes to scanner", "$TEST" in t)
+        t, k = handle_callback(_st6, _chat6, "hub:newpairs")
+        check("hub new pairs routes to scanner", "$TEST" in t)
     finally:
         fetch_scan_feed = _saved_feed2
     for _cmd, _mark in (("/portfolio", "Portfolio"), ("/rewards", "Rewards"),
-                        ("/wallets", "gated"), ("/perps", "gated"),
+                        ("/wallets", "gated"), ("/perps", "paper long/short"),
                         ("/terminal", "Terminal"), ("/withdraw", "gated"),
-                        ("/bridge", "gated"), ("/settings", "Settings")):
+                        ("/bridge", "gated"), ("/settings", "Settings"),
+                        ("/security", "Anti-rug"), ("/tracker", "tracker"),
+                        ("/gas", "MEV"), ("/multiwallet", "Multi-wallet")):
         t, k = handle(_st6, _chat6, _cmd)
         check(f"command {_cmd} routes", _mark in t)
     _u6["mode"] = "live"
@@ -5567,6 +6101,115 @@ def selftest():
                           "perps", "terminal", "withdraw", "bridge",
                           "settings"))
           and "/hub" in HELP)
+
+    # --- Demo perps ---
+    _st7, _chat7 = {}, 555
+    price["v"] = 0.001
+    handle(_st7, _chat7, "/setbalance 100")
+    _u7 = _st7[str(_chat7)]
+    check("perp liq estimate maths (long/short 5x)",
+          abs(_perp_liq_price("long", 0.001, 5) - 0.000805) < 1e-12
+          and abs(_perp_liq_price("short", 0.001, 5) - 0.001195) < 1e-12)
+    t, k = handle(_st7, _chat7, f"/perps long {SOL} 10 25x")
+    check("perp leverage cap 20x enforced", "cap" in t and not _u7["perps"])
+    t, k = handle(_st7, _chat7, f"/perps long {SOL} 500 5x")
+    check("perp margin over cash rejected",
+          "Not enough demo cash" in t and not _u7["perps"])
+    t, k = handle(_st7, _chat7, f"/perps long {SOL} 10 5x 20 25")
+    check("perp SL beyond liquidation rejected",
+          "beyond liquidation" in t and not _u7["perps"])
+    t, k = handle(_st7, _chat7, f"/perps long {SOL} 10 5x 20 10")
+    check("perp long opens: margin/lev/notional/liq/TP/SL + warning",
+          "DEMO (paper) — perp LONG" in t and "notional $50.00" in t
+          and "Liq ≈$0.000805" in t and "TP $0.0012" in t
+          and "SL $0.0009" in t and "liquidates" in t
+          and len(_u7["perps"]) == 1
+          and abs(_u7["cash"] - (100 - 10 - 0.025)) < 1e-9)
+    price["v"] = 0.0011  # +10% -> PnL +$5 on $50 notional
+    t, k = handle(_st7, _chat7, "/perps")
+    check("perp mark/PnL maths + spot-source stated",
+          "PnL $+5.00" in t and "+50.0% on margin" in t
+          and "DexScreener spot" in t)
+    check("perp value integrates into equity/balance",
+          abs(equity(_u7) - (_u7["cash"] + 15.0)) < 1e-6
+          and "Perps 1 open" in handle(_st7, _chat7, "/balance")[0])
+    t, k = handle(_st7, _chat7, "/perps close 1 50")
+    check("perp partial close/reduce returns margin+PnL-fee",
+          "closed 50%" in t and len(_u7["perps"]) == 1
+          and abs(_u7["perps"][0]["margin"] - 5.0) < 1e-9)
+    price["v"] = 0.0012  # TP hit on remainder
+    t, k = handle(_st7, _chat7, "/perps")
+    check("perp TP auto-closes at target",
+          "Perp TP" in t and not _u7["perps"])
+    price["v"] = 0.001
+    handle(_st7, _chat7, f"/perps short {SOL} 10 2x")
+    price["v"] = 0.0009  # -10% -> short PnL +$2 on $20 notional
+    t, k = handle(_st7, _chat7, "/perps")
+    check("perp short PnL maths", "SHORT" in t and "PnL $+2.00" in t)
+    _u7["mode"] = "live"
+    _cash7 = _u7["cash"]
+    t, k = handle(_st7, _chat7, f"/perps long {SOL} 10 5x")
+    check("live perps gated/refused, no fake fill",
+          "perps trade refused" in t and _u7["cash"] == _cash7
+          and len(_u7["perps"]) == 1)
+    t, k = handle(_st7, _chat7, "/perps close 2")
+    check("live perp close also refused", "refused" in t
+          and len(_u7["perps"]) == 1)
+    _u7["mode"] = "demo"
+    price["v"] = 0.0016  # short 2x liq ~0.001495 -> liquidated
+    t, k = handle(_st7, _chat7, "/perps")
+    check("perp liquidation auto-closes, loss capped at margin",
+          "Perp LIQ" in t and not _u7["perps"])
+
+    # --- Perps sub-menu buttons ---
+    _st8, _chat8 = {}, 556
+    price["v"] = 0.001
+    handle(_st8, _chat8, "/setbalance 100")
+    _u8 = _st8[str(_chat8)]
+    t, k = handle(_st8, _chat8, "/perps")
+    _perp_btns = [b["callback_data"] for row in k["inline_keyboard"]
+                  for b in row]
+    check("perps menu has all 9 sub-menu buttons",
+          all(f"perp:{sub}" in _perp_btns for sub in
+              ("long", "short", "positions", "orders", "wallets",
+               "watchlist", "terminal", "bridge", "settings")))
+    t, k = handle_callback(_st8, _chat8, "perp:long")
+    check("perp Long button prompts guided input",
+          "Long" in t and _u8["pending_input"] == "perp_long")
+    t, k = handle(_st8, _chat8, f"{SOL} 10 5x")
+    check("guided long input opens paper perp",
+          "perp LONG" in t and len(_u8["perps"]) == 1
+          and not _u8["pending_input"])
+    t, k = handle_callback(_st8, _chat8, "perp:short")
+    check("perp Short button prompts guided input",
+          "Short" in t and _u8["pending_input"] == "perp_short")
+    t, k = handle(_st8, _chat8, "/perps")
+    check("command cancels guided prompt", not _u8["pending_input"])
+    for _sub, _mark in (("positions", "paper long/short"),
+                        ("orders", "Perps orders"),
+                        ("wallets", "gated"), ("watchlist", "Watchlist"),
+                        ("terminal", "Perps terminal"),
+                        ("bridge", "gated"), ("settings", "Perps settings")):
+        t, k = handle_callback(_st8, _chat8, f"perp:{_sub}")
+        check(f"perp button {_sub} routes", _mark in t)
+    t, k = handle(_st8, _chat8, f"/perps terminal {SOL}")
+    check("perp terminal: real mark + funding labelled unavailable",
+          "mark $0.001" in t and "Funding rate: unavailable" in t
+          and "DexScreener spot" in t)
+    t, k = handle_callback(_st8, _chat8, "perpset:lev:5")
+    check("perp settings lev-cap button", _u8["perp_settings"]["lev_cap"] == 5)
+    t, k = handle(_st8, _chat8, f"/perps long {SOL} 10 10x")
+    check("perp lev cap setting enforced", "your cap" in t
+          and len(_u8["perps"]) == 1)
+    t, k = handle(_st8, _chat8, "/perps settings margin cross")
+    check("perp margin mode setting", "margin mode cross" in t)
+    t, k = handle(_st8, _chat8, "/perps settings tp 30")
+    handle(_st8, _chat8, "/perps settings levcap 20")
+    t, k = handle(_st8, _chat8, f"/perps long {SOL} 5 2x")
+    check("perp TP default applied when omitted",
+          "TP $0.0013" in t and len(_u8["perps"]) == 2)
+    t, k = handle(_st8, _chat8, "/perps settings slippage 5")
+    check("perp slippage setting", "Slippage tolerance (sim) 5%" in t)
 
     failed = [n for n, ok in checks if not ok]
     print(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed")

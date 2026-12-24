@@ -169,3 +169,33 @@ settings, each labelled with the current demo/live mode.
   Each refuses clearly with no fake fills/balances; live needs secure
   external setup, never keys/seed phrases in chat.
 Selftest: `python3 telegram_bot.py --selftest` (224/224, 2026-12-25).
+
+## Unified BX menu + demo perps 2026-12-25
+One menu (`/hub`, 🧭 Hub button) combining Trojan + Maestro features,
+deduplicated into sections — no separate bots/menus:
+- ⚡ Trade: terminal, limit, DCA, copy trade (demo settings), sniper
+  (rules/scan, auto-buy NOT armed), perps (demo, below).
+- 💼 Portfolio: portfolio, positions, wallets 🔒, multi-wallet (demo
+  accounts; live gated), withdraw 🔒, bridge 🔒.
+- 🔎 Discover: trending, new pairs, watchlist, rewards (XP/badges only).
+- 🧰 Tools: anti-rug/security, wallet tracker (public addresses, demo
+  list), Risk Desk, trade review.
+- ⚙️ Settings: settings, presets, gas/slippage/MEV (simulated fees,
+  slippage tolerance, MEV sim), plus demo/live mode switch.
+🔒 = gated live-only: refuses clearly, no fake fills/balances, never
+keys/seed phrases in chat.
+
+Demo perps (`/perps`, Trade section): paper long/short on any CA,
+margin + leverage 1–20x (per-user cap in settings, warnings at 5x/10x+),
+entry/mark = DexScreener spot price (proxy, stated in-bot; funding
+unavailable — no real source wired, not invented), TP/SL attached at
+open (defaults configurable), liquidation estimate (1/lev less 0.5%
+maintenance margin), margin/PnL maths, 0.05% simulated fee, positions in
+portfolio/balance/equity, close/reduce partial, TP/SL/liquidation
+auto-close checked every 15s in demo. Sub-menu buttons: Long, Short
+(guided input), Positions, Orders (attached TP/SL), Wallets 🔒,
+Watchlist, Terminal (mark + funding-unavailable + controls), Bridge 🔒,
+Settings (leverage cap, isolated/cross demo margin, slippage, TP/SL
+defaults). Live perps gated behind live-mode confirmation + secure
+external credential setup; currently not configured, trades refuse.
+Selftest: `python3 telegram_bot.py --selftest` (262/262, 2026-12-25).
