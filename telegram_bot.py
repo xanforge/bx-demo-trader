@@ -3814,10 +3814,10 @@ def hub_route(state, chat_id, u, feature):
         return (f"🪞 Copy · {mode_label(u)}\n"
                 + (f"Copying settings from: {u.get('copy_target')}\n"
                    if u.get("copy_target") else "Not copying anyone.\n")
-                + "/copy <demo trader name or id> mirrors their demo "
+                + "/copy <trader name or id> mirrors their demo-mode "
                   "settings + amount/trade (positions are NOT "
                   "auto-mirrored). /copy off stops. /leaderboard lists "
-                  "demo traders. Live copy trading is gated — no live "
+                  "traders. Live copy trading is gated — no live "
                   "backend is configured."), HUB_KB
     if feature == "watchlist":
         return watchlist_text(u), HUB_KB
@@ -5345,7 +5345,7 @@ def handle_feature(state, chat_id, cmd, args, raw_text):
             if cid == args[0] or tu.get("name", "").lower() == args[0].lower():
                 target = tu; break
         if not target:
-            return "No demo trader found by that id/name. /leaderboard lists names.", MAIN_KB
+            return "No trader found by that id/name. /leaderboard lists names.", MAIN_KB
         u["settings"] = dict(target["settings"]); u["amount"] = target["amount"]
         u["copy_target"] = args[0]
         return (f"🪞 Copy demo: mirrored {target.get('name') or args[0]}'s "
@@ -7099,6 +7099,15 @@ def selftest():
         check("live unconfigured status names missing env only",
               "BX_LIVE_EXECUTION" in live_setup_status()
               or "configured" in live_setup_status())
+
+    _bad_names = ("demo " + "bot", "demo " + "trader", "demo-" + "only")
+    _src = open(os.path.join(HERE, "telegram_bot.py")).read().lower()
+    check("product naming is BX Trader, demo is a mode only",
+          all(b not in HELP.lower() for b in _bad_names)
+          and all(b not in c["description"].lower()
+                  for c in COMMANDS for b in _bad_names)
+          and _src.count("demo " + "bot") == 0
+          and "bx trader — multi-chain trading bot" in HELP.lower())
 
     failed = [n for n, ok in checks if not ok]
     print(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed")
