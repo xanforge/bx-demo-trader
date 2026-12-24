@@ -152,3 +152,20 @@ Selftest: `python3 telegram_bot.py --selftest` (190/190, 2026-12-25).
   fake fills — and the auto-sell ladder/orders pause (watchlist/scan
   alerts continue). Demo trading is unchanged.
 Selftest: `python3 telegram_bot.py --selftest` (207/207, 2026-12-25).
+
+## Trojan-style hub menu 2026-12-25
+`/hub` (menu button 🧭 Hub) — positions, portfolio, limit, DCA, copy,
+watchlist, rewards, trending, wallets, perps, terminal, withdraw, bridge,
+settings, each labelled with the current demo/live mode.
+- Working demo: positions (+sell/PnL buttons), portfolio (equity/open/
+  unrealized/orders), limit + DCA order flows, copy (demo settings mirror;
+  positions not auto-mirrored), watchlist alerts, rewards (quests XP +
+  badges + referral count — no cash rewards/payouts promised), trending
+  scanner, terminal dashboard, settings (preset/ladder/amount/PnL display/
+  trailing/breakeven/anti-rug/wick).
+- Gated live-only: wallets (demo cash only, no real wallet connected),
+  perps (no backend, demo spot only), withdraw (demo cash is paper),
+  bridge (no backend; multi-chain = demo prices/intel), live copy trading.
+  Each refuses clearly with no fake fills/balances; live needs secure
+  external setup, never keys/seed phrases in chat.
+Selftest: `python3 telegram_bot.py --selftest` (224/224, 2026-12-25).

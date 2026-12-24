@@ -303,7 +303,22 @@ MAIN_KB = kb([
     [("⚙️ Presets", "m:presets"), ("⛓️ Chains", "m:chains")],
     [("🧾 Journal", "m:journal"), ("🛡️ Risk Desk", "m:risk")],
     [("📸 PnL Card", "m:pnl"), ("🔀 Mode: demo/live", "m:mode")],
-    [("❓ Help", "m:help")],
+    [("🧭 Hub (all features)", "m:hub"), ("❓ Help", "m:help")],
+])
+HUB_KB = kb([
+    [("📊 Positions", "hub:positions"), ("💼 Portfolio", "hub:portfolio")],
+    [("⏳ Limit", "hub:limit"), ("🔁 DCA", "hub:dca")],
+    [("🪞 Copy", "hub:copy"), ("👁️ Watchlist", "hub:watchlist")],
+    [("🎁 Rewards", "hub:rewards"), ("🔥 Trending", "hub:trending")],
+    [("👛 Wallets", "hub:wallets"), ("📈 Perps", "hub:perps")],
+    [("🖥️ Terminal", "hub:terminal"), ("💸 Withdraw", "hub:withdraw")],
+    [("🌉 Bridge", "hub:bridge"), ("⚙️ Settings", "hub:settings")],
+    [("🔀 Mode: demo/live", "m:mode"), ("⬅️ Menu", "m:menu")],
+])
+SETTINGS_KB = kb([
+    [("⚙️ Presets", "m:presets"), ("🎯 Set amount", "m:amount")],
+    [("🔀 Mode: demo/live", "m:mode"), ("📸 PnL display", "m:pnl")],
+    [("🧭 Hub", "m:hub"), ("⬅️ Menu", "m:menu")],
 ])
 MODE_KB = kb([
     [("🟢 Demo (paper)", "mode:demo"), ("🔴 Switch to live…", "mode:live")],
@@ -2749,6 +2764,139 @@ def size_view(u, risk_pct=2.0):
     return "\n".join(lines), kb(kb_rows)
 
 
+
+# ---------- Trojan-style hub menu ----------
+# Menu parity, honest scope: demo/paper features run for real on the
+# demo book; live-only/risky features (wallets, perps, withdraw, bridge,
+# live copy) are gated entries that refuse clearly — no fake fills,
+# balances, rewards, or payouts, and never keys/seeds in chat.
+
+HUB_FEATURES = ("positions", "portfolio", "limit", "dca", "copy",
+                "watchlist", "rewards", "trending", "wallets", "perps",
+                "terminal", "withdraw", "bridge", "settings")
+
+
+def hub_view(u):
+    return (f"🧭 BX Hub · {mode_label(u)}\n"
+            "Working demo: positions · portfolio · limit · DCA · copy "
+            "(settings) · watchlist · rewards (XP/badges) · trending · "
+            "terminal · settings.\n"
+            "Gated (live-only, not configured): wallets · perps · "
+            "withdraw · bridge — tap for the safe flow.\n"
+            "Demo is the default; live needs /mode live + typed "
+            "CONFIRM LIVE. Never send keys/seed phrases in chat."), HUB_KB
+
+
+def gated_view(u, feature, detail):
+    return (f"🔒 {feature} — gated · {mode_label(u)}\n{detail}\n"
+            "Nothing was executed and no balance/fill was faked. "
+            "Live features need secure external setup (never keys or "
+            "seed phrases in chat) plus an enabled backend.\n"
+            "/mode demo for paper trading · /hub for all features."
+            ), HUB_KB
+
+
+def hub_route(state, chat_id, u, feature):
+    """Trojan-menu routing. Returns (text, keyboard)."""
+    if feature == "positions":
+        return positions_view(u)
+    if feature == "portfolio":
+        unreal = sum(p["qty"] * p.get("price", p["avg"]) - p["avg"] * p["qty"]
+                      for p in u["positions"].values())
+        return (f"💼 Portfolio · {mode_label(u)}\n" + balance_text(u)
+                + f"\nOpen positions {len(u['positions'])} · unrealized "
+                  f"${unreal:+,.2f} · orders {len(u['orders'])} · "
+                  f"watchlist {len(u['watchlist'])}\n"
+                  "/risk concentration + TP/SL distance · /pnl cards · "
+                  "/review closed-trade analytics"), RISK_KB
+    if feature == "limit":
+        return (f"⏳ Limit orders · {mode_label(u)}\n"
+                "/limit buy <CA> <usd> <targetPrice>\n"
+                "/limit sell <CA> <pct> <targetPrice>\n"
+                "/orders lists · /cancel <id> cancels. Checked every 15s; "
+                "fills are paper in demo mode.\n" + orders_text(u)), HUB_KB
+    if feature == "dca":
+        return (f"🔁 DCA · {mode_label(u)}\n"
+                "/dca <CA> <usd> <everyMinutes> <count> — scheduled paper "
+                "buys in demo mode. /orders lists · /cancel <id> cancels.\n"
+                + orders_text(u)), HUB_KB
+    if feature == "copy":
+        if mode_of(u) == "live":
+            return live_refusal(u, "copy trading")
+        return (f"🪞 Copy · {mode_label(u)}\n"
+                + (f"Copying settings from: {u.get('copy_target')}\n"
+                   if u.get("copy_target") else "Not copying anyone.\n")
+                + "/copy <demo trader name or id> mirrors their demo "
+                  "settings + amount/trade (positions are NOT "
+                  "auto-mirrored). /copy off stops. /leaderboard lists "
+                  "demo traders. Live copy trading is gated — no live "
+                  "backend is configured."), HUB_KB
+    if feature == "watchlist":
+        return watchlist_text(u), HUB_KB
+    if feature == "rewards":
+        return (f"🎁 Rewards · {mode_label(u)}\n" + quests_text(u)
+                + "\n" + badges_text(u)
+                + f"\nReferrals joined: {u.get('referrals', 0)} · "
+                  f"https://t.me/bxdemotrader_bot?start=ref_{chat_id}\n"
+                  "Rewards here are XP/badges only — no cash rewards or "
+                  "payouts are promised or paid by this bot."), HUB_KB
+    if feature == "trending":
+        return scanner(u, "trending")
+    if feature == "wallets":
+        return gated_view(
+            u, "Wallets",
+            f"Demo wallet only: {mode_label(u)} cash ${u['cash']:,.2f} "
+            f"(paper, not real funds). No real wallet is connected and "
+            "this bot will never ask for a private key or seed phrase. "
+            "A live wallet would be connected only via secure external "
+            "setup, which is not configured.")
+    if feature == "perps":
+        return gated_view(
+            u, "Perps",
+            "No perpetuals backend is configured — this bot trades demo "
+            "spot only, with no leverage. Perps orders cannot be placed "
+            "in demo or live mode in this build.")
+    if feature == "terminal":
+        sa = u.get("scan_auto") or {}
+        return (f"🖥️ Terminal · {mode_label(u)}\n"
+                f"Equity ${equity(u):,.2f} · cash ${u['cash']:,.2f} · "
+                f"realized ${u['realized']:+,.2f} · fees ${u['fees']:,.2f}\n"
+                f"Positions {len(u['positions'])} · orders "
+                f"{len(u['orders'])} · watchlist {len(u['watchlist'])} · "
+                f"auto-scan {'ON' if sa.get('on') else 'off'}\n"
+                f"Ladder {ladder_text(u['settings'])} · "
+                f"${u['amount']:,.2f}/trade\n"
+                "Paste a CA/link/ticker for the intel card · /scan "
+                "scanner · /positions · /risk · /review · /size 2"), HUB_KB
+    if feature == "withdraw":
+        return gated_view(
+            u, "Withdraw",
+            "Demo cash is paper and cannot be withdrawn. Live "
+            "withdrawals are not configured (no live wallet/signer), "
+            "so no withdrawal can be sent or simulated as real.")
+    if feature == "bridge":
+        return gated_view(
+            u, "Bridge",
+            "No bridge backend is configured. Multi-chain support here "
+            "means demo prices/intel per chain — funds are never moved "
+            "between chains by this bot.")
+    if feature == "settings":
+        s = u["settings"]
+        return (f"⚙️ Settings · {mode_label(u)}\n"
+                f"Amount/trade ${u['amount']:,.2f} · preset "
+                f"{s.get('preset', 'standard')}\n"
+                f"Ladder {ladder_text(s)}\n"
+                f"PnL card display: {pnl_display(u)} (/pnl amount|pct|x)\n"
+                f"Slippage sim {u.get('slippage_pct', 15):g}% · trailing "
+                f"{u.get('trail_pct', 0):g}% · breakeven "
+                f"{'ON' if u.get('breakeven') else 'off'} · anti-rug "
+                f"{'ON' if u.get('antirug') else 'off'} · wick "
+                f"{'ON' if u.get('wick') else 'off'}\n"
+                "/preset · /setamount 5 · /mode · /trail 30 · "
+                "/breakeven · /antirug · /wick"), SETTINGS_KB
+    return hub_view(u)
+
+
 HELP = ("✦ BX Trader — multi-chain memecoin trading.\n"
         "⛓️ Every DexScreener chain: Solana, Ethereum, Base, BSC, Arbitrum, TON, Polygon, Avalanche, Sui, Tron, Near + more\n\n"
         "Paste any CA, DexScreener/pump.fun/explorer link, or ticker ($BONK) → "
@@ -2781,6 +2929,9 @@ HELP = ("✦ BX Trader — multi-chain memecoin trading.\n"
         "/mode — demo/live switch (demo default; live needs typed "
         "CONFIRM LIVE; live trades refuse until a signer is configured "
         "externally — never send keys/seed phrases in chat)\n"
+        "/hub — all-features menu: positions/portfolio/limit/DCA/copy/"
+        "watchlist/rewards/trending/wallets/perps/terminal/withdraw/"
+        "bridge/settings (live-only ones gated, demo default)\n"
         "/reset — wipe demo\n\n"
         "Standard auto-sell ladder: 50% @ 2x · 20% @ 5x · 15% @ 10x · 10% @ 25x · 5% moonbag · SL −50%. "
         "Presets are optional.\n"
@@ -2855,6 +3006,12 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         return HELP + "\n/features — all 40 features" + extra, MAIN_KB
     if cmd == "/chains":
         return chains_text(), MAIN_KB
+    if cmd in ("/hub", "/trojan"):
+        return hub_view(u)
+    if cmd in ("/portfolio", "/rewards", "/wallets", "/wallet", "/perps",
+               "/terminal", "/withdraw", "/bridge", "/settings"):
+        return hub_route(state, chat_id, u,
+                         {"wallet": "wallets"}.get(cmd[1:], cmd[1:]))
     if cmd == "/mode":
         if not args:
             return mode_view(u)
@@ -3140,6 +3297,10 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
         return HELP, MAIN_KB
     if data == "m:chains":
         return chains_text(), MAIN_KB
+    if data == "m:hub":
+        return hub_view(u)
+    if data.startswith("hub:"):
+        return hub_route(state, chat_id, u, data[4:])
     if data == "m:mode":
         return mode_view(u)
     if data == "mode:demo":
@@ -4042,6 +4203,8 @@ def handle_feature(state, chat_id, cmd, args, raw_text):
                      f"{wins}/{min(10,len(u['calls']))}")
         return "\n".join(lines), MAIN_KB
     if cmd == "/copy":
+        if mode_of(u) == "live" and args and args[0].lower() != "off":
+            return live_refusal(u, "copy trading")
         if not args or args[0].lower() == "off":
             u["copy_target"] = ""
             return "🪞 Copy demo off. /copy <chat_id or name> to mirror settings.", MAIN_KB
@@ -4304,6 +4467,16 @@ COMMANDS = [
     {"command": "review", "description": "Closed-trade expectancy + profit factor"},
     {"command": "size", "description": "Clip size by risk %: /size 2"},
     {"command": "mode", "description": "Demo/live mode switch (demo default)"},
+    {"command": "hub", "description": "All features menu (Trojan-style)"},
+    {"command": "portfolio", "description": "Portfolio: equity, positions, orders"},
+    {"command": "copy", "description": "Copy demo settings: /copy <name>"},
+    {"command": "rewards", "description": "Rewards: quests XP + badges"},
+    {"command": "wallets", "description": "Wallets (demo only, gated live)"},
+    {"command": "perps", "description": "Perps (gated, not configured)"},
+    {"command": "terminal", "description": "Terminal dashboard"},
+    {"command": "withdraw", "description": "Withdraw (gated, demo cash is paper)"},
+    {"command": "bridge", "description": "Bridge (gated, not configured)"},
+    {"command": "settings", "description": "Settings: preset, ladder, mode"},
     {"command": "reset", "description": "Wipe demo to $100"},
 ] + FEATURE_COMMANDS
 
@@ -5330,6 +5503,70 @@ def selftest():
     check("/mode in command menu + help",
           any(c["command"] == "mode" for c in COMMANDS)
           and "/mode" in HELP and "CONFIRM LIVE" in HELP)
+
+    # --- Trojan-style hub menu parity ---
+    _st6, _chat6 = {}, 9999
+    price["v"] = 0.001
+    handle(_st6, _chat6, f"/buy {SOL} 10")
+    _u6 = _st6[str(_chat6)]
+    t, k = handle(_st6, _chat6, "/hub")
+    _hub_btns = [b["callback_data"] for row in k["inline_keyboard"]
+                 for b in row]
+    check("hub menu lists all 13 Trojan features + mode",
+          all(f"hub:{f}" in _hub_btns for f in HUB_FEATURES)
+          and "m:mode" in _hub_btns and "DEMO (paper)" in t)
+    _routes = {}
+    for _f in HUB_FEATURES:
+        if _f == "trending":
+            continue  # needs feed fake, below
+        _routes[_f] = handle_callback(_st6, _chat6, f"hub:{_f}")[0]
+    check("hub working demo: positions/portfolio/limit/dca",
+          "Positions" in _routes["positions"]
+          and "Portfolio" in _routes["portfolio"]
+          and "Limit orders" in _routes["limit"]
+          and "DCA" in _routes["dca"])
+    check("hub working demo: copy/watchlist/rewards/terminal/settings",
+          "Copy" in _routes["copy"]
+          and "Watchlist" in _routes["watchlist"]
+          and "Rewards" in _routes["rewards"]
+          and "no cash rewards" in _routes["rewards"]
+          and "Terminal" in _routes["terminal"]
+          and "Settings" in _routes["settings"]
+          and "Ladder" in _routes["settings"])
+    _cash6, _pos6 = _u6["cash"], dict(_u6["positions"])
+    check("hub gated: wallets/perps/withdraw/bridge refuse clearly",
+          all("gated" in _routes[f] and "Nothing was executed" in _routes[f]
+              for f in ("wallets", "perps", "withdraw", "bridge"))
+          and "never ask for a private key" in _routes["wallets"]
+          and "cannot be withdrawn" in _routes["withdraw"])
+    check("gated routes change no cash/positions/orders",
+          _u6["cash"] == _cash6 and _u6["positions"] == _pos6
+          and not _u6["orders"])
+    _saved_feed2 = fetch_scan_feed
+    fetch_scan_feed = lambda mode: [("solana", SOL)]
+    try:
+        t, k = handle_callback(_st6, _chat6, "hub:trending")
+        check("hub trending routes to scanner", "$TEST" in t)
+    finally:
+        fetch_scan_feed = _saved_feed2
+    for _cmd, _mark in (("/portfolio", "Portfolio"), ("/rewards", "Rewards"),
+                        ("/wallets", "gated"), ("/perps", "gated"),
+                        ("/terminal", "Terminal"), ("/withdraw", "gated"),
+                        ("/bridge", "gated"), ("/settings", "Settings")):
+        t, k = handle(_st6, _chat6, _cmd)
+        check(f"command {_cmd} routes", _mark in t)
+    _u6["mode"] = "live"
+    t, k = handle(_st6, _chat6, "/copy someone")
+    check("live copy trading gated/refused", "copy trading refused" in t)
+    t, k = handle_callback(_st6, _chat6, "hub:copy")
+    check("hub copy in live mode refused", "refused" in t)
+    _u6["mode"] = "demo"
+    check("hub commands in menu + help",
+          all(any(c["command"] == cmd for c in COMMANDS)
+              for cmd in ("hub", "portfolio", "copy", "rewards", "wallets",
+                          "perps", "terminal", "withdraw", "bridge",
+                          "settings"))
+          and "/hub" in HELP)
 
     failed = [n for n, ok in checks if not ok]
     print(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed")
