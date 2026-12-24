@@ -133,3 +133,22 @@ Paper-only portfolio analytics over the demo book (read-only, nothing trades):
   a 1/2/5% clip table, TP1 bank estimate, and a set-amount button.
 - `/positions` now shows next TP rung + % away and SL distance per position.
 Selftest: `python3 telegram_bot.py --selftest` (190/190, 2026-12-25).
+
+## Demo/live mode switch 2026-12-25
+- `/mode` shows the current mode; **demo (paper) is the safe default** and
+  the mode persists per user. Trade/status replies are labelled
+  `🟢 DEMO (paper)` or `🔴 LIVE`.
+- `/mode live` only starts confirmation — the switch happens only after
+  typing exactly `CONFIRM LIVE`; any other reply cancels. The live button
+  likewise cannot switch by itself. `/mode demo` switches back instantly.
+- **No keys in chat, ever:** the bot never asks for, accepts, logs, or
+  stores private keys/seed phrases; a private-key-shaped paste is refused
+  without being echoed or stored. Live credentials belong only in secure
+  external setup / server environment (`BX_LIVE_EXECUTION`,
+  `BX_LIVE_SIGNER_URL`).
+- **Live readiness: not live-ready.** No signer is configured and no live
+  execution adapter is enabled in this build, so in live mode buys, sells,
+  limit/DCA orders and rebalance refuse safely with a clear message — no
+  fake fills — and the auto-sell ladder/orders pause (watchlist/scan
+  alerts continue). Demo trading is unchanged.
+Selftest: `python3 telegram_bot.py --selftest` (207/207, 2026-12-25).

@@ -19,7 +19,7 @@ Standard library only — no pip installs.
 Commands:
   /start  /chains  /balance  /addbalance 25  /setbalance 100  /setamount 5
   /buy <CA> [usd]  /buy <chain> <CA> [usd]
-  /positions  /sell <CA> [pct]  /journal  /risk  /review  /size  /reset
+  /positions  /sell <CA> [pct]  /journal  /risk  /review  /size  /mode  /reset
   …or just paste any CA, token link, or ticker for a token card.
 
 Auto-sell ladder (checked every 15s, alerts pushed to chat):
@@ -302,7 +302,16 @@ MAIN_KB = kb([
     [("🎯 Set amount", "m:amount"), ("🏦 Adjust balance", "m:adjustbal")],
     [("⚙️ Presets", "m:presets"), ("⛓️ Chains", "m:chains")],
     [("🧾 Journal", "m:journal"), ("🛡️ Risk Desk", "m:risk")],
-    [("📸 PnL Card", "m:pnl"), ("❓ Help", "m:help")],
+    [("📸 PnL Card", "m:pnl"), ("🔀 Mode: demo/live", "m:mode")],
+    [("❓ Help", "m:help")],
+])
+MODE_KB = kb([
+    [("🟢 Demo (paper)", "mode:demo"), ("🔴 Switch to live…", "mode:live")],
+    [("⬅️ Menu", "m:menu")],
+])
+MODE_CONFIRM_KB = kb([
+    [("✖️ Cancel — stay in demo", "mode:cancel")],
+    [("⬅️ Menu", "m:menu")],
 ])
 RISK_KB = kb([
     [("🔄 Refresh risk", "m:risk"), ("📊 Positions", "m:positions")],
@@ -994,6 +1003,7 @@ def fresh_user():
             "antirug": False, "wick": False, "slippage_pct": 15,
             "copy_target": "", "comp": {}, "referrals": 0, "exported": False,
             "pnl_last_ref": "",
+            "mode": "demo", "mode_confirm_pending": False,
             "user_id": None, "username": "", "first_seen": None,
             "last_seen": None, "messages": 0,
             "stats": {"buys": 0, "sells": 0, "wins": 0, "losses": 0,
@@ -1022,6 +1032,74 @@ def user(state, chat_id):
             pos.setdefault("ca", key)
             u["positions"][pos_key("solana", key)] = pos
     return u
+
+
+# ---------- Demo/live mode switch ----------
+# Safe default is demo (paper). Live is a per-user persisted state entered
+# only via /mode live + typing CONFIRM LIVE. This build has NO live
+# execution adapter and never asks for, accepts, logs, or stores private
+# keys / seed phrases in chat: live trades refuse safely (no fake fills)
+# until a signer is configured via secure external setup / server env
+# AND an execution adapter is wired and reviewed.
+
+def mode_of(u):
+    return "live" if u.get("mode") == "live" else "demo"
+
+
+def mode_label(u):
+    return "🔴 LIVE" if mode_of(u) == "live" else "🟢 DEMO (paper)"
+
+
+def live_setup_status():
+    if os.environ.get("BX_LIVE_EXECUTION", "").strip() == "1" \
+            and os.environ.get("BX_LIVE_SIGNER_URL", "").strip():
+        return ("a signer endpoint is configured in the server "
+                "environment, but the live execution adapter is not "
+                "enabled in this build")
+    return ("no live signer is configured (BX_LIVE_EXECUTION / "
+            "BX_LIVE_SIGNER_URL are not set in the server environment)")
+
+
+def live_refusal(u, action="trade"):
+    return (f"🔴 LIVE MODE — {action} refused. Live execution is not "
+            f"ready: {live_setup_status()}. No order was placed and no "
+            "fill was faked.\n"
+            "Never send private keys or seed phrases in chat — live "
+            "credentials belong only in secure external setup.\n"
+            "/mode demo switches back to paper trading instantly."), MODE_KB
+
+
+def mode_view(u):
+    return (f"🔀 Mode: {mode_label(u)}\n"
+            "🟢 Demo = paper trading with demo cash (default, safe).\n"
+            "🔴 Live = real-money mode label. Switching needs explicit "
+            "confirmation, and live trades currently refuse safely "
+            f"because {live_setup_status()} — nothing is faked.\n"
+            "Never send private keys or seed phrases in chat; live "
+            "credentials only via secure external setup.\n"
+            "/mode demo — switch back instantly · /mode live — start "
+            "the confirmation flow."), MODE_KB
+
+
+def mode_switch(u, target):
+    """target: 'demo' (immediate) or 'live' (starts confirmation only;
+    the switch itself needs the typed CONFIRM LIVE in handle())."""
+    if target == "demo":
+        u["mode"] = "demo"
+        u["mode_confirm_pending"] = False
+        return ("🟢 DEMO (paper) mode — trades use demo cash, nothing "
+                "real is at risk."), MAIN_KB
+    if mode_of(u) == "live":
+        return mode_view(u)
+    u["mode_confirm_pending"] = True
+    return ("🔴 Switch to LIVE mode?\n"
+            "Live means real money would be at risk once live execution "
+            f"is enabled. Right now {live_setup_status()}, so live "
+            "trades will refuse safely — no fake fills.\n"
+            "Never send private keys or seed phrases in chat.\n"
+            "To confirm, type exactly:\nCONFIRM LIVE\n"
+            "Anything else cancels. /mode demo switches back anytime."
+            ), MODE_CONFIRM_KB
 
 
 def _addr_eq(a, b):
@@ -1502,6 +1580,8 @@ def do_sell(u, key, qty, price, liq, tag):
 def do_buy(u, ca, amt, chain=None):
     """Returns (text, keyboard). ca may be a bare CA, chain:CA key,
     token link, or ticker (ticker -> picker, tap opens the card)."""
+    if mode_of(u) == "live":
+        return live_refusal(u, "buy")
     if not _finite(amt) or amt <= 0:
         return "Amount must be a finite number above $0.", MAIN_KB
     _ca, _hint, _q = resolve_ref(ca)
@@ -1566,7 +1646,7 @@ def do_buy(u, ca, amt, chain=None):
     warn = ("\n⚠️ Fee eats >5% of this clip — mainnet gas vs small capital."
             if fee / amt > 0.05 else "")
     s = u["settings"]
-    return (f"✅ Demo bought ${amt:,.2f} of ${sym} on {CHAINS[chain]['name']} "
+    return (f"🟢 DEMO (paper) — bought ${amt:,.2f} of ${sym} on {CHAINS[chain]['name']} "
             f"@ ${fill:.6g}\n"
             f"Fee ${fee:,.4f} ({fee / amt * 100:.2f}% of trade, "
             f"{CHAINS[chain]['fee_label']}) · "
@@ -1865,7 +1945,7 @@ def token_card(u, ca, chain=None):
     if pos:
         lines.append(f"📌 Your position: {price / pos['avg']:.2f}x · "
                      f"value ${pos['qty'] * price:,.2f}")
-    lines.append(f"💰 Cash ${u['cash']:,.2f} · default buy "
+    lines.append(f"{mode_label(u)} · 💰 Cash ${u['cash']:,.2f} · default buy "
                  f"${u['amount']:,.2f} · fee/trade ${fee:,.4f} "
                  f"({CHAINS[chain]['fee_label']})")
     lines.append(f"🎯 Ladder: {ladder_text(u['settings'])}")
@@ -1892,7 +1972,7 @@ def chains_text():
 def balance_text(u):
     in_pos = sum(p["qty"] * p.get("price", p["avg"]) for p in u["positions"].values())
     eq = u["cash"] + in_pos
-    return (f"💰 Equity ${eq:,.2f} (started ${u['start']:,.2f}, "
+    return (f"{mode_label(u)} · 💰 Equity ${eq:,.2f} (started ${u['start']:,.2f}, "
             f"PnL ${eq - u['start']:+,.2f})\n"
             f"Cash ${u['cash']:,.2f} · In positions ${in_pos:,.2f}\n"
             f"Realized ${u['realized']:+,.2f} · Fees paid ${u['fees']:,.4f}\n"
@@ -2407,7 +2487,8 @@ def handle_admin(state, user_id, args, raw_text=""):
 def positions_view(u):
     """Returns (text, keyboard with per-position sell buttons)."""
     if not u["positions"]:
-        return "No open positions. Paste a CA or /buy <CA> to start.", MAIN_KB
+        return (f"{mode_label(u)} — no open positions. Paste a CA or "
+                "/buy <CA> to start."), MAIN_KB
     lines, rows = [], []
     for key, pos in list(u["positions"].items())[:8]:
         try:
@@ -2440,7 +2521,7 @@ def positions_view(u):
                      ("📸 PnL", f"pnl:{k}")])
     rows.append([("📸 PnL cards (all + total)", "m:pnl"),
                  ("🔄 Refresh", "m:positions"), ("⬅️ Menu", "m:menu")])
-    return "📊 Positions\n" + "\n".join(lines), kb(rows)
+    return f"📊 Positions · {mode_label(u)}\n" + "\n".join(lines), kb(rows)
 
 
 # ---------- Risk Desk: /risk + /review + /size ----------
@@ -2491,7 +2572,7 @@ def risk_view(u):
     deployed = sum(v for v, _ in rows)
     eq = u["cash"] + deployed
     unreal = sum(v - p["avg"] * p["qty"] for v, p in rows)
-    head = (f"🛡️ Risk Desk — equity ${eq:,.2f} · cash ${u['cash']:,.2f} "
+    head = (f"🛡️ Risk Desk · {mode_label(u)} — equity ${eq:,.2f} · cash ${u['cash']:,.2f} "
             f"({u['cash'] / eq * 100:.0f}%) · deployed ${deployed:,.2f} "
             f"({deployed / eq * 100:.0f}%)\n"
             f"Open {len(rows)} · unrealized ${unreal:+,.2f} · "
@@ -2697,6 +2778,9 @@ HELP = ("✦ BX Trader — multi-chain memecoin trading.\n"
         "/risk — Risk Desk: concentration, TP/SL distance, $ at risk\n"
         "/review — closed-trade expectancy, profit factor, payoff\n"
         "/size [risk%] — clip sized to risk % of equity at the SL\n"
+        "/mode — demo/live switch (demo default; live needs typed "
+        "CONFIRM LIVE; live trades refuse until a signer is configured "
+        "externally — never send keys/seed phrases in chat)\n"
         "/reset — wipe demo\n\n"
         "Standard auto-sell ladder: 50% @ 2x · 20% @ 5x · 15% @ 10x · 10% @ 25x · 5% moonbag · SL −50%. "
         "Presets are optional.\n"
@@ -2712,6 +2796,30 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
     if name:
         u["name"] = name[:32]
     _touch(u, user_id, username)
+    # Never accept key material in chat: a bare 64-hex string is a
+    # private key / tx hash shape, not a CA (EVM CAs are 40 hex).
+    # Refuse without echoing, logging, or storing it.
+    if re.fullmatch(r"(0x)?[0-9a-fA-F]{64}", text.strip()):
+        return ("⛔ That looks like a private key — never send private "
+                "keys or seed phrases in chat. It was not stored or "
+                "used. If that was a real key, treat it as exposed and "
+                "move funds to a fresh wallet. Live credentials belong "
+                "only in secure external setup."), MAIN_KB
+    if u.get("mode_confirm_pending"):
+        if text.strip().upper() == "CONFIRM LIVE":
+            u["mode"] = "live"
+            u["mode_confirm_pending"] = False
+            return (f"🔴 LIVE MODE is ON for this chat.\n"
+                    f"Live execution is not ready: {live_setup_status()}"
+                    " — buys/sells/orders will refuse safely, no fake "
+                    "fills, and demo positions are untouched.\n"
+                    "Never send private keys or seed phrases in chat.\n"
+                    "/mode demo switches back instantly."), MODE_KB
+        u["mode_confirm_pending"] = False
+        if not text.strip().startswith("/"):
+            return ("✖️ Live switch cancelled — still 🟢 DEMO (paper). "
+                    "/mode live restarts the confirmation."), MODE_KB
+        # a command cancels the pending confirmation, then runs normally
     if u.get("pending_input") == "addbalance":
         if text.strip().startswith("/"):
             u["pending_input"] = ""  # any command cancels the prompt
@@ -2747,6 +2855,15 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         return HELP + "\n/features — all 40 features" + extra, MAIN_KB
     if cmd == "/chains":
         return chains_text(), MAIN_KB
+    if cmd == "/mode":
+        if not args:
+            return mode_view(u)
+        target = args[0].lower()
+        if target in ("demo", "paper"):
+            return mode_switch(u, "demo")
+        if target == "live":
+            return mode_switch(u, "live")
+        return "Usage: /mode · /mode demo · /mode live", MODE_KB
     if cmd in ("/scan", "/intel", "/token"):
         if args and args[0].lower() == "auto":
             on = len(args) > 1 and args[1].lower() in ("on", "yes", "1")
@@ -2892,6 +3009,8 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
                 return "👁️ Removed from watchlist.", MAIN_KB
         return "Not on your watchlist.", MAIN_KB
     if cmd == "/limit":
+        if mode_of(u) == "live":
+            return live_refusal(u, "limit order")
         # /limit buy <CA> <usd> <target> | /limit sell <CA> <pct> <target>
         if len(args) < 4 or args[0].lower() not in ("buy", "sell"):
             return ("Usage:\n/limit buy <CA> <usd> <targetPrice>\n"
@@ -2918,6 +3037,8 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
                    else f"{size:.0f}% @ ≥${target:.6g}")
                 + f" (now ${float(p['priceUsd']):.6g})"), MAIN_KB
     if cmd == "/dca":
+        if mode_of(u) == "live":
+            return live_refusal(u, "DCA order")
         if len(args) < 4:
             return "Usage: /dca <CA> <usd> <everyMinutes> <count>", MAIN_KB
         try:
@@ -2977,6 +3098,8 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
 
 
 def do_sell_cmd(u, ref, pct):
+    if mode_of(u) == "live":
+        return live_refusal(u, "sell")
     if not _finite(pct) or not (0 < pct <= 100):
         return "Sell percent must be between 0 and 100.", MAIN_KB
     key = resolve(u, ref)
@@ -3003,7 +3126,7 @@ def do_sell_cmd(u, ref, pct):
         note += (f"\n🏁 Closed — total PnL incl. "
                  f"{' + '.join(card['sell_tags'])} "
                  f"(this sell ${card.get('slice_pnl', 0):+,.2f}).")
-    return (f"🔴 Sold {pct:.0f}% of ${sym} [{CHAINS[chain]['name']}] — "
+    return (f"🟢 DEMO (paper) — sold {pct:.0f}% of ${sym} [{CHAINS[chain]['name']}] — "
             f"PnL ${pnl:+,.2f}\nCash ${u['cash']:,.2f}{note}"), MAIN_KB
 
 
@@ -3017,6 +3140,15 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
         return HELP, MAIN_KB
     if data == "m:chains":
         return chains_text(), MAIN_KB
+    if data == "m:mode":
+        return mode_view(u)
+    if data == "mode:demo":
+        return mode_switch(u, "demo")
+    if data == "mode:live":
+        return mode_switch(u, "live")  # starts confirmation; typed only
+    if data == "mode:cancel":
+        u["mode_confirm_pending"] = False
+        return (f"✖️ Cancelled — mode stays {mode_label(u)}."), MODE_KB
     if data == "m:balance":
         return balance_text(u), MAIN_KB
     if data == "m:positions":
@@ -3153,7 +3285,10 @@ def auto_sell_loop(state):
             changed = False
             for chat_id, u in list(state.items()):
                 user(state, chat_id)  # migrate legacy keys
-                for key in list(u["positions"].keys()):
+                # Live mode: no paper fills behind a live label — the
+                # ladder/orders pause (watchlist/scan alerts continue).
+                _live = mode_of(u) == "live"
+                for key in ([] if _live else list(u["positions"].keys())):
                     pos = u["positions"].get(key)
                     if not pos:
                         continue
@@ -3290,8 +3425,8 @@ def auto_sell_loop(state):
                             changed = True
                     except Exception:
                         pass
-                # Limit orders + DCA
-                for o in list(u["orders"]):
+                # Limit orders + DCA (paused in live mode, see above)
+                for o in ([] if _live else list(u["orders"])):
                     try:
                         if o["kind"] == "dca":
                             if time.time() < o["next"]:
@@ -4123,6 +4258,8 @@ def handle_feature(state, chat_id, cmd, args, raw_text):
             lines.append(f"${p['sym']} {pct:.0f}%"
                          + (" ⚠️ trim suggested" if pct > 40 else " ok"))
         if args and args[0].lower() == "apply":
+            if mode_of(u) == "live":
+                return live_refusal(u, "rebalance")
             for key, p in list(u["positions"].items()):
                 val = p["qty"] * p.get("price", p["avg"])
                 if val / total > 0.4:
@@ -4166,6 +4303,7 @@ COMMANDS = [
     {"command": "risk", "description": "Risk Desk: concentration + TP/SL distance"},
     {"command": "review", "description": "Closed-trade expectancy + profit factor"},
     {"command": "size", "description": "Clip size by risk %: /size 2"},
+    {"command": "mode", "description": "Demo/live mode switch (demo default)"},
     {"command": "reset", "description": "Wipe demo to $100"},
 ] + FEATURE_COMMANDS
 
@@ -4460,7 +4598,7 @@ def selftest():
           and k["inline_keyboard"][0][0]["callback_data"] == f"buy:1:{evm_key}")
     t, k = handle_callback(state, chat, f"buy:10:{sol_key}")
     u = state[str(chat)]
-    check("button buy $10 Solana", "Demo bought $10" in t and sol_key in u["positions"])
+    check("button buy $10 Solana", "DEMO (paper) — bought $10" in t and sol_key in u["positions"])
     check("Solana fee 0.0001 SOL = $0.015", abs(u["fees"] - 0.015) < 1e-9)
     t, k = handle(state, chat, f"/buy ethereum {EVM} 10")
     eth_key = pos_key("ethereum", EVM)
@@ -4602,11 +4740,11 @@ def selftest():
     pnl = do_sell(u, sol_key, pos["orig"] * 0.5, price["v"], 50000, "TP1")
     check("TP1 50% at ~2x profitable", pnl > 4.5)
     t, k = handle_callback(state, chat, f"sell:100:{sol_key}")
-    check("button sell 100% closes Solana", "Sold 100%" in t
+    check("button sell 100% closes Solana", "sold 100%" in t
           and sol_key not in u["positions"])
     t, k = handle(state, chat, f"/sell {EVM} 100")
     check("/sell by bare EVM CA resolves position",
-          "Sold 100%" in t and eth_key not in u["positions"])
+          "sold 100%" in t and eth_key not in u["positions"])
     t, k = handle(state, chat, "/balance")
     check("/balance equity line", "Equity $" in t)
     t, k = handle(state, chat, "/journal")
@@ -4731,7 +4869,7 @@ def selftest():
     t, k = handle(state, chat, f"/ape {SOL} 2")
     check("/ape conviction buy", "Ape conviction 2/5" in t)
     t, k = handle(state, chat, f"/voice buy $5 of {SOL}")
-    check("/voice text buy", "Demo bought" in t)
+    check("/voice text buy", "DEMO (paper) — bought" in t)
     t, k = handle(state, chat, "show balance")
     check("plain voice-text balance", "Equity" in t)
     check("rug/lore/narrative helpers",
@@ -4870,7 +5008,7 @@ def selftest():
     best_pair = _feed_down
     try:
         t, k = handle_callback(state, chat, f"sell:50:{sol_key}")
-        _sell_ok = ("Sold 50%" in t and "last known price" in t
+        _sell_ok = ("sold 50%" in t and "last known price" in t
                     and abs(u["positions"][sol_key]["qty"]
                             - _qty_before / 2) < 1e-6)
         t2, k2 = handle(state, chat, "/profile", name="Trader")
@@ -5131,6 +5269,67 @@ def selftest():
           and "/risk" in HELP and "/review" in HELP and "/size" in HELP
           and any(b["callback_data"] == "m:risk"
                   for row in MAIN_KB["inline_keyboard"] for b in row))
+
+    # --- Demo/live mode switch ---
+    _st5, _chat5 = {}, 888
+    price["v"] = 0.001
+    t, k = handle(_st5, _chat5, "/mode")
+    _u5 = _st5[str(_chat5)]
+    check("mode default is demo (paper), labelled",
+          _u5["mode"] == "demo" and "DEMO (paper)" in t
+          and any(b["callback_data"] == "mode:live"
+                  for row in k["inline_keyboard"] for b in row))
+    t, k = handle(_st5, _chat5, "/balance")
+    check("balance labelled demo", t.startswith("🟢 DEMO (paper)"))
+    t, k = handle(_st5, _chat5, "/mode live")
+    check("/mode live alone does NOT switch — confirmation required",
+          _u5["mode"] == "demo" and _u5["mode_confirm_pending"]
+          and "CONFIRM LIVE" in t and "private keys" in t)
+    t, k = handle(_st5, _chat5, "yes")
+    check("non-confirmation reply cancels live switch",
+          _u5["mode"] == "demo" and not _u5["mode_confirm_pending"]
+          and "cancelled" in t)
+    t, k = handle_callback(_st5, _chat5, "mode:live")
+    check("live button alone does NOT switch either",
+          _u5["mode"] == "demo" and _u5["mode_confirm_pending"])
+    _cash5 = _u5["cash"]
+    t, k = handle(_st5, _chat5, "CONFIRM LIVE")
+    check("typed CONFIRM LIVE switches, persisted per-user",
+          _u5["mode"] == "live" and not _u5["mode_confirm_pending"]
+          and "LIVE MODE is ON" in t
+          and json.loads(json.dumps(_st5))[str(_chat5)]["mode"] == "live")
+    t, k = handle(_st5, _chat5, f"/buy {SOL} 10")
+    check("live buy refused safely, no fake fill, cash untouched",
+          "LIVE MODE — buy refused" in t
+          and "No order was placed" in t and "private keys" in t)
+    check("live refusal left no position/cash change",
+          not _u5["positions"] and _u5["cash"] == _cash5)
+    t, k = handle(_st5, _chat5, f"/sell {SOL} 100")
+    check("live sell refused", "LIVE MODE — sell refused" in t)
+    t, k = handle(_st5, _chat5, f"/limit buy {SOL} 10 0.0005")
+    check("live limit order refused, none stored",
+          "refused" in t and not _u5["orders"])
+    t, k = handle(_st5, _chat5, f"/dca {SOL} 5 60 3")
+    check("live DCA refused, none stored",
+          "refused" in t and not _u5["orders"])
+    t, k = handle(_st5, _chat5, "/balance")
+    check("balance labelled LIVE in live mode", t.startswith("🔴 LIVE"))
+    t, k = handle(_st5, _chat5, "/positions")
+    check("positions labelled LIVE in live mode", "🔴 LIVE" in t)
+    _key = "ab" * 32
+    t, k = handle(_st5, _chat5, _key)
+    check("private-key-shaped paste refused, not echoed/stored",
+          "never send private keys" in t and _key not in t
+          and _key not in json.dumps(_st5))
+    t, k = handle(_st5, _chat5, "/mode demo")
+    check("/mode demo switches back immediately",
+          _u5["mode"] == "demo" and "DEMO (paper) mode" in t)
+    t, k = handle(_st5, _chat5, f"/buy {SOL} 10")
+    check("demo buy works again after switch back, paper-labelled",
+          "DEMO (paper) — bought $10" in t and sol_key in _u5["positions"])
+    check("/mode in command menu + help",
+          any(c["command"] == "mode" for c in COMMANDS)
+          and "/mode" in HELP and "CONFIRM LIVE" in HELP)
 
     failed = [n for n, ok in checks if not ok]
     print(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed")
