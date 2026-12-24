@@ -2576,7 +2576,7 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
                 and not parse_link(args[0]):
             chain, args = resolve_chain_word(args[0]), args[1:]
         try:
-            amt = float(args[1]) if len(args) > 1 else u["amount"]
+            amt = parse_money(args[1]) if len(args) > 1 else u["amount"]
         except ValueError:
             return "Usage: /buy <CA> [usd]  ·  /buy base <CA> [usd]", MAIN_KB
         return do_buy(u, args[0], amt, chain=chain)
@@ -2593,7 +2593,7 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         if not args:
             return positions_view(u)
         try:
-            pct = float(args[1]) if len(args) > 1 else 100.0
+            pct = float(args[1].rstrip("%")) if len(args) > 1 else 100.0
         except ValueError:
             return "Usage: /sell <CA> [pct]", MAIN_KB
         return do_sell_cmd(u, args[0], pct)
@@ -2643,7 +2643,8 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
                     "/limit sell <CA> <pct> <targetPrice>"), MAIN_KB
         side, ca = args[0].lower(), args[1]
         try:
-            size, target = float(args[2]), float(args[3])
+            size = parse_money(args[2].rstrip("%"))
+            target = parse_money(args[3])
         except ValueError:
             return "Size and target price must be numbers.", MAIN_KB
         p = best_pair(ca)
@@ -2665,7 +2666,7 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         if len(args) < 4:
             return "Usage: /dca <CA> <usd> <everyMinutes> <count>", MAIN_KB
         try:
-            usd, every, count = float(args[1]), float(args[2]), int(args[3])
+            usd, every, count = parse_money(args[1]), float(args[2]), int(args[3])
         except ValueError:
             return "Usage: /dca <CA> <usd> <everyMinutes> <count>", MAIN_KB
         if usd <= 0 or every < 1 or count < 1 or count > 100:
@@ -4588,7 +4589,8 @@ def selftest():
           _raised and _calls["n"] == 1)
     # Sell open position while price feed is down: last-known fallback
     u = state[str(chat)]  # /reset replaced the user dict
-    t, k = handle(state, chat, f"/buy {SOL} 10")
+    t, k = handle(state, chat, f"/buy {SOL} $10")
+    check("/buy accepts $amount", "Usage:" not in t)
     _qty_before = u["positions"][sol_key]["qty"]
 
     def _feed_down(ca, chain=None):
