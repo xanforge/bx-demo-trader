@@ -207,8 +207,8 @@ not a demo-only product. Paper trades stay clearly labelled
 not configured yet") stay in help/mode/profile copy. The Telegram
 username `@bxdemotrader_bot` cannot be changed in code — renaming needs
 BotFather by the account holder (suggested alternatives if desired:
-`@bxtrader_bot`, `@bx_trader_bot`, `@bxtrading_bot`, subject to
-availability).
+`@bx_trader_bot`, `@bxtrading_bot` — `@bxtrader_bot` was taken
+when checked 2026-12-25; subject to BotFather availability).
 Selftest: `python3 telegram_bot.py --selftest` (275/275, 2026-12-25).
 
 ## Encrypted wallet + live signer 2026-12-25
@@ -403,4 +403,18 @@ default), `BX_SUPPORT_CONTACT`, `BX_KEEPALIVE_URL`,
 - `/rename` gives the full BotFather rename sequence; username change
   is owner-only, then set `BX_BOT_USERNAME` + redeploy.
 - Full status + owner-only list: `AUDIT-COMPLETION.md`.
+
+## Owner steps pass 2026-12-25
+- Fee rate preset in blueprint: `BX_PLATFORM_FEE_BPS=50` (0.5%).
+  Collection still off (`fees:0`) until `BX_FEE_ACCOUNT` (a real
+  Jupiter fee token account) is set in the Render dashboard —
+  creating one needs a funded wallet, so it was not invented.
+- Rename: display name/description verified via Bot API as
+  "BX Trader — Multi-Chain Trading"; username change is BotFather
+  owner-only. `@bxtrader_bot` is taken; `@bx_trader_bot` and
+  `@bxtrading_bot` looked unregistered on 2026-12-25.
+- Master-key backup: on startup the bot sends the admin chat the
+  key fingerprint once per fingerprint (`/keybackup` repeats it).
+  Copying the key itself from Render into offline storage remains
+  the owner's step; the key is never shown in chat.
   Selftest 396/396 with cryptography installed.

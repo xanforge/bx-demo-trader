@@ -7874,6 +7874,8 @@ def run_webhook(state):
                 pass
             print("setWebhook failed:", e, body, flush=True)
     threading.Thread(target=auto_sell_loop, args=(state,), daemon=True).start()
+    threading.Thread(target=notify_key_fingerprint, args=(state,),
+                     daemon=True).start()
     _keepalive = os.environ.get("BX_KEEPALIVE_URL", "").strip()
     if _keepalive:
         def _ping():
@@ -8141,9 +8143,9 @@ def fees_view(u, chat_id):
             f"Platform fee: {bps / 100:g}% "
             + ("(collected via Jupiter platform fee on live spot)"
                if platform_fee_account() else
-               "(off — operator: set BX_PLATFORM_FEE_BPS (e.g. 50 = 0.5%) "
-               "+ BX_FEE_ACCOUNT (Jupiter fee token account) in "
-               "Render env, redeploy; demo fees are simulated gas)")
+               "(rate preset; collection off until operator sets "
+               "BX_FEE_ACCOUNT (Jupiter fee token account) in "
+               "Render env and redeploys; demo fees are simulated gas)")
             + f"\nYour live platform fees paid (ledger): "
               f"${u.get('platform_fees_usd', 0):,.4f}\n"
               f"Referral link: {bot_link(f'?start=ref_{chat_id}')}\n"
@@ -8947,6 +8949,33 @@ def master_key_fingerprint():
     return _hashlib.sha256(b"bx-master-fp:" + key).hexdigest()[:12]
 
 
+def notify_key_fingerprint(state):
+    """Send master-key fingerprint to admin once per fingerprint so it
+    can be recorded for backup verification. Fingerprint only — the
+    key itself is never sent. Returns True if a notice was sent."""
+    fp = master_key_fingerprint()
+    if not fp or not ADMIN_ID:
+        return False
+    if state.get("_keyfp_notified") == fp:
+        return False
+    try:
+        send(ADMIN_ID,
+             "\U0001f511 BX Trader master-key fingerprint: `" + fp + "`\n"
+             "Record this. Back up BX_WALLET_MASTER_KEY from the "
+             "Render dashboard into offline secure storage, then "
+             "compare fingerprints after any restore — mismatch = "
+             "wrong key. The key itself is never shown in chat. "
+             "/keybackup shows this again.")
+    except Exception:
+        return False
+    state["_keyfp_notified"] = fp
+    try:
+        save_state(state)
+    except Exception:
+        pass
+    return True
+
+
 IMP_COMMANDS = {
     "/fees", "/referral", "/bundler", "/history", "/tax", "/backup",
     "/restore", "/import", "/alertprice", "/alerts", "/language",
@@ -9148,8 +9177,9 @@ def handle_improvements(state, chat_id, cmd, args, raw_text):
         return (f"✏️ Bot username is @{bot_username()}. Rename steps "
                 "(owner only, ~1 min): 1) open @BotFather 2) "
                 "/setusername 3) pick this bot 4) send the new "
-                "username (must end in bot, e.g. bxtrader_bot — "
-                "availability is BotFather's call) 5) set "
+                "username (must end in bot; bxtrader_bot is taken, "
+                "bx_trader_bot / bxtrading_bot looked free on "
+                "2026-12-25 — availability is BotFather's call) 5) set "
                 "BX_BOT_USERNAME=<new> in Render env + redeploy; "
                 "referral/card links then update automatically. "
                 "Display name/description/about are already BX "
@@ -11269,6 +11299,10 @@ def selftest():
     t, _ = handle(state, chat, "/rename")
     check("rename gives BotFather steps", "/setusername" in t
           and "BX_BOT_USERNAME" in t)
+    check("rename warns bxtrader_bot taken", "taken" in t)
+    _kfst = {"_keyfp_notified": master_key_fingerprint()}
+    check("keyfp notice dedupes when already sent",
+          notify_key_fingerprint(_kfst) is False)
 
 
     failed = [n for n, ok in checks if not ok]

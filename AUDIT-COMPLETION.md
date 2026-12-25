@@ -33,16 +33,21 @@ Owner-only / real-funds items are listed explicitly, not faked.
   anti-rug, exit ladder, button confirmations, tap-to-copy.
 
 ## Owner-only / real-funds — cannot be done from code
-1. **Fee collection ON**: set `BX_PLATFORM_FEE_BPS` (e.g. 50) +
-   `BX_FEE_ACCOUNT` (your Jupiter fee token account) in Render env,
-   redeploy, confirm health `fees:1`. Until then fees are ledger-only
-   at 0 — deliberately, so no trade is charged to a wrong account.
+1. **Fee collection ON**: rate preset `BX_PLATFORM_FEE_BPS=50` in
+   blueprint (2026-12-25). Still set `BX_FEE_ACCOUNT` (your Jupiter
+   fee token account) in Render env, redeploy, confirm health
+   `fees:1`. Until then collection is off — deliberately, so no
+   trade is charged to a wrong account.
 2. **Username rename**: BotFather `/setusername` by the bot owner,
-   then `BX_BOT_USERNAME` in Render. Suggested: `bxtrader_bot`
-   (availability is BotFather's call).
-3. **Master-key backup**: copy `BX_WALLET_MASTER_KEY` from the Render
-   dashboard into offline secure storage; verify with `/keybackup`
-   fingerprint. Losing it makes generated wallets unrecoverable.
+   then `BX_BOT_USERNAME` in Render. `bxtrader_bot` is taken;
+   `bx_trader_bot` / `bxtrading_bot` looked free 2026-12-25
+   (availability is BotFather's call). Display name/description
+   already verified as BX Trader via Bot API.
+3. **Master-key backup**: bot now sends the admin chat the key
+   fingerprint once per fingerprint on startup. Copy
+   `BX_WALLET_MASTER_KEY` from the Render dashboard into offline
+   secure storage and compare fingerprints. Losing it makes
+   generated wallets unrecoverable.
 4. **Real tiny tests**: first live spot buy, perp, withdraw, bridge,
    copy, sniper and exit-ladder arm should be tiny amounts from the
    owner's seat; none were exercised with real funds in verification.

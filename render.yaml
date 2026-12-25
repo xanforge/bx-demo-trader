@@ -92,10 +92,12 @@ services:
         value: "40"
       - key: BX_BOT_USERNAME
         value: "bxdemotrader_bot"
-      # Platform fee OFF until fee account set (Jupiter feeAccount
-      # must be a token account for the output mint):
+      # Platform fee rate preset 0.5% (owner step 2026-12-25).
+      # Collection stays OFF until BX_FEE_ACCOUNT is set in the
+      # Render dashboard (Jupiter feeAccount must be a token
+      # account for the output mint; never invent one):
       - key: BX_PLATFORM_FEE_BPS
-        value: "0"
+        value: "50"
       - key: BX_FEE_ACCOUNT
         sync: false
       - key: BX_SOLANA_RPC_URLS
