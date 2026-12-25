@@ -1100,11 +1100,11 @@ def user(state, chat_id):
 
 # ---------- Demo/live mode switch ----------
 # Safe default is demo (paper). Live is a per-user persisted state entered
-# only via /mode live + typing CONFIRM LIVE. This build has NO live
-# execution adapter and never asks for, accepts, logs, or stores private
-# keys / seed phrases in chat: live trades refuse safely (no fake fills)
-# until a signer is configured via secure external setup / server env
-# AND an execution adapter is wired and reviewed.
+# only via /mode live + typing CONFIRM LIVE. Live Solana spot execution
+# (Jupiter + RPC simulate + server-side signing) runs only when the
+# server env is configured; otherwise live trades refuse safely (no fake
+# fills). Never asks for, accepts, logs, or stores private keys / seed
+# phrases in chat.
 
 def mode_of(u):
     return "live" if u.get("mode") == "live" else "demo"
@@ -1114,7 +1114,7 @@ def mode_label(u):
     return "🔴 LIVE" if mode_of(u) == "live" else "🟢 DEMO (paper)"
 
 
-def live_setup_status():
+def live_missing():
     missing = []
     if os.environ.get("BX_LIVE_EXECUTION", "").strip() != "1":
         missing.append("BX_LIVE_EXECUTION=1")
@@ -1122,32 +1122,79 @@ def live_setup_status():
         missing.append("BX_WALLET_MASTER_KEY")
     if not _wallet_crypto():
         missing.append("cryptography library")
+    return missing
+
+
+def live_ready():
+    return not live_missing()
+
+
+def live_setup_status():
+    missing = live_missing()
     if missing:
         return ("live execution is not configured (missing: "
                 + ", ".join(missing) + " in the server environment)")
-    return ("live Solana spot execution is configured (Jupiter quote + "
-            "RPC simulate + server-side signing); a generated, funded "
-            "wallet and typed CONFIRM TRADE are still required per "
-            "trade")
+    return ("live Solana spot execution is ready (Jupiter quote + "
+            "RPC simulate + server-side signing); each trade still "
+            "needs a generated, funded wallet and typed CONFIRM TRADE")
 
 def live_refusal(u, action="trade"):
-    return (f"🔴 LIVE MODE — {action} refused. Live execution is not "
-            f"ready: {live_setup_status()}. No order was placed and no "
+    if live_ready():
+        # Spot is live; this specific feature is still gated.
+        return (f"🔴 LIVE MODE — {action} isn't live yet. "
+                "Live Solana spot buy/sell is ready; "
+                f"{action} stays gated for now. No order was placed "
+                "and no fill was faked.\n"
+                "Never send private keys or seed phrases in chat.\n"
+                "/mode demo switches back to paper trading "
+                "instantly."), MODE_KB
+    return (f"🔴 LIVE MODE — {action} refused: "
+            f"{live_setup_status()}. No order was placed and no "
             "fill was faked.\n"
             "Never send private keys or seed phrases in chat — live "
             "credentials belong only in secure external setup.\n"
             "/mode demo switches back to paper trading instantly."), MODE_KB
 
 
+def wallet_prompt(u):
+    """Auto wallet-generation prompt for live users with no wallet.
+    Sets the pending typed confirmation; generation itself still needs
+    the user to type GENERATE WALLET. Returns (text, kb) or None."""
+    if mode_of(u) != "live" or u.get("wallet") or not live_ready():
+        return None
+    u["pending_input"] = "wallet_generate"
+    return ("👛 Next step: generate your live wallet.\n"
+            "A new Solana wallet is created server-side; the seed is "
+            "stored only encrypted (AES-256-GCM, per-user salt) and "
+            "never shown in chat. You get the public address to fund "
+            "with SOL.\n"
+            "⚠️ If the server master key is lost, the wallet cannot "
+            "be recovered — start with a small test amount.\n"
+            "Type exactly:\nGENERATE WALLET\n"
+            "Anything else cancels. /mode demo switches back "
+            "instantly."), WALLET_KB
+
+
 def mode_view(u):
+    if live_ready():
+        nxt = ("Wallet: " + u["wallet"]["address"] + " — fund it "
+               "with SOL, paste a Solana CA, and confirm each trade "
+               "with typed CONFIRM TRADE.\n" if u.get("wallet") else
+               "No wallet yet — switch to live and you'll be "
+               "prompted to generate one, then fund it with SOL.\n")
+        live_line = ("🔴 Live = real money. Live Solana spot "
+                     "execution is ready (Jupiter quote + RPC "
+                     "simulate + server-side signing).\n" + nxt)
+    else:
+        live_line = ("🔴 Live = real-money mode. Switching needs "
+                     "explicit confirmation, and live trades refuse "
+                     f"safely because {live_setup_status()} — nothing "
+                     "is faked.\n")
     return (f"🔀 BX Trader modes — current: {mode_label(u)}\n"
             "BX Trader is a multi-chain trading bot with two modes.\n"
             "🟢 Demo = paper trading with demo cash (default, safe).\n"
-            "🔴 Live = real-money mode label. Switching needs explicit "
-            "confirmation, and live trades currently refuse safely "
-            f"because {live_setup_status()} — nothing is faked.\n"
-            "Never send private keys or seed phrases in chat; live "
-            "credentials only via secure external setup.\n"
+            + live_line +
+            "Never send private keys or seed phrases in chat.\n"
             "/mode demo — switch back instantly · /mode live — start "
             "the confirmation flow."), MODE_KB
 
@@ -1158,15 +1205,27 @@ def mode_switch(u, target):
     if target == "demo":
         u["mode"] = "demo"
         u["mode_confirm_pending"] = False
+        if u.get("pending_input") == "wallet_generate":
+            u["pending_input"] = ""
         return ("🟢 DEMO (paper) mode — trades use demo cash, nothing "
                 "real is at risk."), MAIN_KB
     if mode_of(u) == "live":
+        prompt = wallet_prompt(u)
+        if prompt:
+            return ("🔴 LIVE MODE is ON for this chat.\n"
+                    + prompt[0]), prompt[1]
         return mode_view(u)
     u["mode_confirm_pending"] = True
+    if live_ready():
+        status = ("Live Solana spot execution is ready. Real money "
+                  "will be at risk: after confirming, generate your "
+                  "wallet, fund it with SOL, and every trade still "
+                  "needs typed CONFIRM TRADE before broadcast.")
+    else:
+        status = (f"Right now {live_setup_status()}, so live trades "
+                  "will refuse safely — no fake fills.")
     return ("🔴 Switch to LIVE mode?\n"
-            "Live means real money would be at risk once live execution "
-            f"is enabled. Right now {live_setup_status()}, so live "
-            "trades will refuse safely — no fake fills.\n"
+            + status + "\n"
             "Never send private keys or seed phrases in chat.\n"
             "To confirm, type exactly:\nCONFIRM LIVE\n"
             "Anything else cancels. /mode demo switches back anytime."
@@ -3311,9 +3370,8 @@ def perp_route(state, chat_id, u, sub):
 # random 96-bit nonce, AAD version tag. Plaintext seed/private key is
 # never stored, logged, or sent in chat. Generation requires live mode
 # + typed confirmation; demo never requires a wallet. Seed export is
-# NOT delivered in Telegram chat (see wallet_export_view). Signing is
-# not implemented: live trades still refuse until a reviewed signer
-# decrypts server-side in memory only. Fail closed: no master key or
+# NOT delivered in Telegram chat (see wallet_export_view). The live
+# signer decrypts server-side in memory only. Fail closed: no master key or
 # no cryptography library -> generation refuses.
 
 _B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
@@ -3431,9 +3489,14 @@ def wallets_view(u):
         lines.append("⚠️ Wallet generation is not configured on the "
                      "server (BX_WALLET_MASTER_KEY not set) — it will "
                      "refuse safely. No wallet can be created yet.")
-    lines.append("Never send a private key or seed phrase in chat. "
-                 "Live signing is not enabled; live trades still "
-                 "refuse until a reviewed signer is configured.")
+    if live_ready():
+        lines.append("Live Solana spot execution is ready (Jupiter + "
+                     "simulate + server-side signing); each trade "
+                     "needs typed CONFIRM TRADE.")
+    else:
+        lines.append(f"Live execution is not configured yet: "
+                     f"{live_setup_status()}.")
+    lines.append("Never send a private key or seed phrase in chat.")
     return "\n".join(lines), WALLET_KB
 
 
@@ -3457,8 +3520,8 @@ def wallet_generate_start(u):
             "seed is never shown in chat, and export needs the secure "
             "route (not Telegram).\n"
             "⚠️ If the server master key is lost, the wallet cannot "
-            "be recovered. Do not fund it until backup/audit steps "
-            "are done.\nType exactly:\nGENERATE WALLET"), WALLET_KB
+            "be recovered — fund only a small test amount first.\n"
+            "Type exactly:\nGENERATE WALLET"), WALLET_KB
 
 
 def wallet_generate_confirm(u, chat_id):
@@ -3470,9 +3533,12 @@ def wallet_generate_confirm(u, chat_id):
     u["wallet"] = record
     return (f"🔐 Wallet generated · {mode_label(u)}\n"
             f"Address: {record['address']} [{record['chain']}]\n"
-            "Seed stored encrypted at rest only — never displayed. "
-            "⚠️ Do not fund yet: live signing is not enabled and "
-            "backup/audit steps remain."), WALLET_KB
+            "Seed stored encrypted at rest only — never displayed.\n"
+            "Next: fund this address with a small amount of SOL, "
+            "paste a Solana CA, and confirm the trade with typed "
+            "CONFIRM TRADE.\n"
+            "⚠️ Start small: if the server master key is lost, the "
+            "wallet cannot be recovered."), WALLET_KB
 
 
 def wallet_export_view(u):
@@ -3501,7 +3567,8 @@ def wallet_export_confirm(u):
             "and audit logging, where the seed is decrypted "
             "server-side only for that session. Until that exists "
             "and is audited, export stays blocked and the seed stays "
-            "encrypted at rest. Do not fund the wallet yet."), WALLET_KB
+            "encrypted at rest. Keep only small amounts in it until "
+            "the secure export route exists."), WALLET_KB
 
 
 
@@ -3634,6 +3701,9 @@ def live_trade_prepare(u, chat_id, side, ca, usd=None, pct=None):
         return live_refusal(u, f"live {side}")
     w = u.get("wallet")
     if not w:
+        prompt = wallet_prompt(u)
+        if prompt:
+            return ("🔴 LIVE — no wallet yet.\n" + prompt[0]), prompt[1]
         return ("🔴 LIVE — no wallet yet. Generate one first: "
                 "Wallets → Generate wallet (typed confirmation), "
                 "then fund it with SOL."), WALLET_KB
@@ -3943,9 +4013,10 @@ def hub_route(state, chat_id, u, feature):
 
 
 HELP = ("✦ BX Trader — multi-chain trading bot.\n"
-        "Modes: 🟢 Demo (default, paper) · 🔴 Live (explicit "
-        "confirmation + secure setup; live execution not configured "
-        "yet, so live trades refuse safely). /mode to switch · /hub "
+        "Modes: 🟢 Demo (default, paper) · 🔴 Live (typed CONFIRM "
+        "LIVE, generate + fund wallet, typed CONFIRM TRADE per "
+        "trade; Solana spot via Jupiter when server-configured). "
+        "/mode to switch · /hub "
         "for the full menu.\n"
         "⛓️ Every DexScreener chain: Solana, Ethereum, Base, BSC, Arbitrum, TON, Polygon, Avalanche, Sui, Tron, Near + more\n\n"
         "Paste any CA, DexScreener/pump.fun/explorer link, or ticker ($BONK) → "
@@ -3976,8 +4047,8 @@ HELP = ("✦ BX Trader — multi-chain trading bot.\n"
         "/review — closed-trade expectancy, profit factor, payoff\n"
         "/size [risk%] — clip sized to risk % of equity at the SL\n"
         "/mode — demo/live switch (demo default; live needs typed "
-        "CONFIRM LIVE; live trades refuse until a signer is configured "
-        "externally — never send keys/seed phrases in chat)\n"
+        "CONFIRM LIVE, then wallet generation prompt; never send "
+        "keys/seed phrases in chat)\n"
         "/hub — all-features menu: positions/portfolio/limit/DCA/copy/"
         "watchlist/rewards/trending/wallets/perps/terminal/withdraw/"
         "bridge/settings (live-only ones gated, demo default)\n"
@@ -4010,12 +4081,27 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         if text.strip().upper() == "CONFIRM LIVE":
             u["mode"] = "live"
             u["mode_confirm_pending"] = False
-            return (f"🔴 LIVE MODE is ON for this chat.\n"
-                    f"Live execution is not ready: {live_setup_status()}"
-                    " — buys/sells/orders will refuse safely, no fake "
-                    "fills, and demo positions are untouched.\n"
+            if not live_ready():
+                return ("🔴 LIVE MODE is ON for this chat.\n"
+                        f"But {live_setup_status()} — buys/sells will "
+                        "refuse safely, no fake fills, and demo "
+                        "positions are untouched.\n"
+                        "Never send private keys or seed phrases in "
+                        "chat.\n/mode demo switches back instantly."
+                        ), MODE_KB
+            prompt = wallet_prompt(u)
+            if prompt:
+                return ("🔴 LIVE MODE is ON for this chat.\n"
+                        "Live Solana spot execution is ready. Demo "
+                        "positions are untouched.\n"
+                        + prompt[0]), prompt[1]
+            return ("🔴 LIVE MODE is ON for this chat.\n"
+                    "Live Solana spot execution is ready. Wallet: "
+                    + u["wallet"]["address"] + "\n"
+                    "Fund it with SOL, paste a Solana CA, and confirm "
+                    "each trade with typed CONFIRM TRADE.\n"
                     "Never send private keys or seed phrases in chat.\n"
-                    "/mode demo switches back instantly."), MODE_KB
+                    "/mode demo switches back instantly."), WALLET_KB
         u["mode_confirm_pending"] = False
         if not text.strip().startswith("/"):
             return ("✖️ Live switch cancelled — still 🟢 DEMO (paper). "
@@ -5806,8 +5892,8 @@ def main():
         ("getMyDescription", "description", "setMyDescription",
          {"description": "BX Trader — multi-chain trading bot (Trojan/Maestro-style hub: "
           "spot, perps, sniper, copy, limit/DCA, risk desk). Modes: Demo "
-          "(default, paper) and Live (explicit confirmation + secure setup; "
-          "live execution not configured yet). Paste any CA, link, or ticker."}),
+          "(default, paper) and Live (CONFIRM LIVE + funded wallet + "
+          "CONFIRM TRADE). Paste any CA, link, or ticker."}),
         ("getMyShortDescription", "short_description",
          "setMyShortDescription",
          {"short_description": "Multi-chain trading bot — Demo (paper) + Live modes."}),
@@ -6938,7 +7024,7 @@ def selftest():
     check("HELP frames BX as trading bot with Demo/Live modes",
           "multi-chain trading bot" in HELP
           and "Demo (default, paper)" in HELP
-          and "live execution not configured" in HELP
+          and "CONFIRM TRADE per" in HELP
           and "demo-only" not in HELP.lower())
     check("command menu has no demo-only framing",
           all("demo only" not in c["description"].lower()
@@ -6947,7 +7033,8 @@ def selftest():
     t, k = handle({}, 4242, "/mode")
     check("mode view: two-mode framing + honest readiness",
           "two modes" in t and "DEMO (paper)" in t
-          and "refuse safely" in t)
+          and "not ready" not in t
+          and ("is ready" in t or "refuse safely" in t))
 
     # --- Encrypted per-user wallet (dummy keys only) ---
     import base64 as _b64
@@ -7083,6 +7170,30 @@ def selftest():
             raise RuntimeError("unexpected " + str(url))
         globals()["http_json"] = _fake_http
         try:
+            _st12, _chat12 = {}, 560
+            handle(_st12, _chat12, "/mode live")
+            t, k = handle(_st12, _chat12, "CONFIRM LIVE")
+            _u12 = _st12[str(_chat12)]
+            check("configured CONFIRM LIVE: ready copy, no contradiction, "
+                  "auto wallet prompt",
+                  "LIVE MODE is ON" in t and "is ready" in t
+                  and "not ready" not in t and "refuse" not in t
+                  and "GENERATE WALLET" in t
+                  and _u12.get("pending_input") == "wallet_generate"
+                  and not _u12.get("wallet"))
+            t, k = handle(_st12, _chat12, "GENERATE WALLET")
+            check("auto-prompted GENERATE WALLET creates wallet, "
+                  "fund-next copy",
+                  "Wallet generated" in t and _u12.get("wallet")
+                  and "fund this address" in t
+                  and "Do not fund" not in t)
+            t, k = handle(_st12, _chat12, "/mode")
+            check("configured mode view: ready, no refuse copy",
+                  "is ready" in t and "refuse safely" not in t
+                  and "not ready" not in t)
+            t, k = live_refusal(_u12, "limit order")
+            check("gated feature refusal: spot ready, feature gated",
+                  "isn't live yet" in t and "spot buy/sell is ready" in t)
             t, k = live_trade_prepare(_u11, _chat11, "buy", SOL, usd=15)
             check("live prepare: quote + simulate + typed confirm gate",
                   "CONFIRM TRADE" in t and "Dry-run" in t
@@ -7099,7 +7210,8 @@ def selftest():
                   and _seed.hex() not in t
                   and _seed.hex() not in json.dumps(_st11))
             check("live configured status honest",
-                  "configured" in live_setup_status())
+                  "is ready" in live_setup_status()
+                  and "not ready" not in live_setup_status())
         finally:
             globals()["http_json"] = _saved_http
             for _k, _v in _saved_env.items():
