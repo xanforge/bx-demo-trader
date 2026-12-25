@@ -5746,7 +5746,10 @@ def run_webhook(state):
             self.wfile.write(body)
 
         def do_GET(self):
-            self._reply(200, b"BX Trader ok")
+            # Boolean only — never env values.
+            body = ("BX Trader ok live_configured="
+                    + ("1" if live_configured() else "0")).encode()
+            self._reply(200, body)
 
         def do_POST(self):
             if self.path.split("?")[0] != "/telegram":
