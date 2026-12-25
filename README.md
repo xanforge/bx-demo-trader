@@ -296,3 +296,14 @@ inline buttons: ✅ Confirm LIVE, ✅ Generate wallet, ✅ I understand /
 ✅ Confirm copy — each with ✖️ Cancel. Typing the old phrases no
 longer confirms (bot re-shows the buttons); stale/used confirm
 buttons refuse safely. Selftest 348/348.
+
+## Tap-to-copy code formatting + copy buttons 2026-12-25
+CAs, pair addresses, wallet/HL addresses, signatures, bridge
+recipient/order, copy targets, and seed-export private keys/seed
+render in Telegram `<code>` formatting (tap to copy; HTML-escaped,
+plain-text fallback if Telegram rejects formatting). Inline
+`copy_text` buttons added: 📋 Copy CA on token cards, copy
+Solana/HL address in Wallets + on wallet generation, and copy
+private key / seed / HL key / addresses on the ephemeral seed
+export (buttons die with the auto-deleted message).
+Selftest 349/349.

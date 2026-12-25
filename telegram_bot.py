@@ -291,10 +291,23 @@ def kb(rows):
     """rows: list of rows, each a list of (label, callback_data|url).
     An http(s) value becomes a URL button instead of a callback."""
     def btn(t, d):
+        if isinstance(d, tuple) and d and d[0] == "copy":
+            # Telegram copy_text button: tap copies to clipboard.
+            return {"text": t, "copy_text": {"text": str(d[1])[:256]}}
         return {"text": t, "url": d} if str(d).startswith("http") \
             else {"text": t, "callback_data": d}
     return {"inline_keyboard": [[btn(t, d) for t, d in row]
                                 for row in rows]}
+
+
+def code(x):
+    """Tap-to-copy monospace formatting for CAs/addresses/keys.
+    send()/edit() render `...` as Telegram <code> (tap copies)."""
+    return f"`{x}`"
+
+
+def copy_btn(label, text):
+    return (f"📋 {label}", ("copy", text))
 
 
 def confirm_kb(action, label):
@@ -507,11 +520,34 @@ def sell_kb(key):
     ])
 
 
+def _tg_text(text):
+    """(text, parse_mode): `code` spans -> HTML <code> tap-to-copy,
+    everything else escaped. No backticks = plain text as before."""
+    if not text or "`" not in text:
+        return text, None
+    esc = (text.replace("&", "&amp;").replace("<", "&lt;")
+           .replace(">", "&gt;"))
+    html = re.sub(r"`([^`]+)`", r"<code>\1</code>", esc)
+    return html, "HTML"
+
+
 def send(chat_id, text, keyboard=None):
-    payload = {"chat_id": chat_id, "text": text}
+    body, parse_mode = _tg_text(text)
+    payload = {"chat_id": chat_id, "text": body}
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
     if keyboard:
         payload["reply_markup"] = keyboard
-    return http_json(f"{API}/sendMessage", payload)
+    try:
+        return http_json(f"{API}/sendMessage", payload)
+    except Exception:
+        if not parse_mode:
+            raise
+        payload = {"chat_id": chat_id,
+                   "text": text.replace("`", "")}
+        if keyboard:
+            payload["reply_markup"] = keyboard
+        return http_json(f"{API}/sendMessage", payload)
 
 
 def send_document(chat_id, filename, content, caption=""):
@@ -1013,7 +1049,11 @@ def flush_card(chat_id, u):
 
 
 def edit(chat_id, message_id, text, keyboard=None):
-    payload = {"chat_id": chat_id, "message_id": message_id, "text": text}
+    body, parse_mode = _tg_text(text)
+    payload = {"chat_id": chat_id, "message_id": message_id,
+               "text": body}
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
     if keyboard:
         payload["reply_markup"] = keyboard
     try:
@@ -2034,7 +2074,8 @@ def rug_extra(chain, ca):
 
 def intel_kb(u, key, p, ca):
     k = _cb_key(key, "buy:10")
-    rows = [[("🟢 $1", f"buy:1:{k}"), ("🟢 $5", f"buy:5:{k}"),
+    rows = [[copy_btn("Copy CA", ca)],
+            [("🟢 $1", f"buy:1:{k}"), ("🟢 $5", f"buy:5:{k}"),
              ("🟢 $10", f"buy:10:{k}"),
              ("🟢 $25", f"buy:25:{k}")],
             [("🔄 Refresh", f"card:{k}"), ("👁️ Watch", f"watch:{k}"),
@@ -2151,9 +2192,9 @@ def token_card(u, ca, chain=None):
                  f"${u['amount']:,.2f} · fee/trade ${fee:,.4f} "
                  f"({CHAINS[chain]['fee_label']})")
     lines.append(f"🎯 Ladder: {ladder_text(u['settings'])}")
-    lines.append(ca)
+    lines.append("CA (tap to copy):\n" + code(ca))
     if p.get("pairAddress"):
-        lines.append(f"Pair: {p['pairAddress']}")
+        lines.append("Pair:\n" + code(p["pairAddress"]))
     return "\n".join(lines), intel_kb(u, key, p, ca)
 
 
@@ -2427,7 +2468,7 @@ def watchlist_text(u):
     lines = ["👁️ Watchlist (alerts at ±20% from baseline)"]
     for w in u["watchlist"].values():
         lines.append(f"${w['sym']} [{CHAINS[w['chain']]['name']}] "
-                     f"base ${w['price']:.6g}\n  {w['ca']}")
+                     f"base ${w['price']:.6g}\n  " + code(w["ca"]))
     lines.append("/unwatch <CA> to remove.")
     return "\n".join(lines)
 
@@ -3560,16 +3601,18 @@ def wallets_view(u):
     wallets_map(u)
     w = u.get("wallet")
     lines = [f"👛 Wallets · {mode_label(u)}"]
+    _hl_addr = None
     if w:
-        lines.append(f"Active wallet ({u.get('active_wallet', 'main')}): "
-                     f"{w['address']} [{w['chain']}]\n"
+        lines.append(f"Active wallet ({u.get('active_wallet', 'main')}) "
+                     f"[{w['chain']}] (tap to copy):\n"
+                     + code(w["address"]) + "\n"
                      "Seed stored encrypted at rest (AES-256-GCM, "
                      "per-user salt). It is never shown in chat.")
         _hl_addr = hl_address(u)
         if _hl_addr:
             lines.append(
-                f"Hyperliquid address: {_hl_addr} "
-                f"[{hl_network()}]\n"
+                f"Hyperliquid address [{hl_network()}] "
+                "(tap to copy):\n" + code(_hl_addr) + "\n"
                 + ("Live perps configured — deposit USDC there, "
                    "then /perps long BTC 10 3x."
                    if hl_configured() else
@@ -3595,6 +3638,12 @@ def wallets_view(u):
     lines.append("/wallet new <name> · /wallet switch <name> · "
                  "/withdraw · /bridge · /copy live …")
     lines.append("Never send a private key or seed phrase in chat.")
+    if w:
+        rows = [[copy_btn("Copy Solana address", w["address"])]]
+        if _hl_addr:
+            rows.append([copy_btn("Copy HL address", _hl_addr)])
+        rows += WALLET_KB["inline_keyboard"]
+        return "\n".join(lines), {"inline_keyboard": rows}
     return "\n".join(lines), WALLET_KB
 
 
@@ -3651,14 +3700,18 @@ def wallet_generate_confirm(u, chat_id):
     u["active_wallet"] = name
     u["wallet"] = record
     return (f"🔐 Wallet '{name}' generated · {mode_label(u)}\n"
-            f"Address: {record['address']} [{record['chain']}]\n"
+            f"Address [{record['chain']}] (tap to copy):\n"
+            + code(record["address"]) + "\n"
             "Seed stored encrypted at rest; export is ephemeral "
             "with auto-delete.\n"
             "Next: fund this address with a small amount of SOL, "
             "paste a Solana CA, and confirm the trade with the "
             "✅ Confirm trade button.\n"
             "⚠️ Start small: if the server master key is lost, the "
-            "wallet cannot be recovered."), WALLET_KB
+            "wallet cannot be recovered."), kb([
+                [copy_btn("Copy address", record["address"])],
+                [("👛 Wallets", "hub:wallets"), ("⬅️ Menu", "m:menu")],
+            ])
 
 
 SEED_EXPORT_KB = kb([
@@ -3779,18 +3832,30 @@ def wallet_export_show(u, chat_id):
         "on your next message/tap.\n"
         "⚠️ Anyone with these keys controls the funds. Never share, "
         "screenshot, or paste them into websites.\n\n"
-        f"Solana address:\n{u['wallet']['address']}\n\n"
+        "Tap any code block to copy, or use the 📋 buttons.\n\n"
+        f"Solana address:\n{code(u['wallet']['address'])}\n\n"
         f"Solana private key (base58, Phantom/Solflare import):\n"
-        f"{sol_priv_b58}\n\n"
-        f"Seed (hex):\n{seed.hex()}\n\n"
-        f"Hyperliquid/EVM address:\n{_hl_address_from_priv(hl_priv)}\n\n"
+        f"{code(sol_priv_b58)}\n\n"
+        f"Seed (hex):\n{code(seed.hex())}\n\n"
+        f"Hyperliquid/EVM address:\n"
+        f"{code(_hl_address_from_priv(hl_priv))}\n\n"
         f"Hyperliquid/EVM private key (hex):\n"
-        f"0x{hl_priv.to_bytes(32, 'big').hex()}\n\n"
+        f"{code('0x' + hl_priv.to_bytes(32, 'big').hex())}\n\n"
         "Tap ⬅️ Back — delete now when saved.")
+    export_kb = kb([
+        [copy_btn("Copy Solana private key", sol_priv_b58)],
+        [copy_btn("Copy seed (hex)", seed.hex()),
+         copy_btn("Copy HL private key",
+                  "0x" + hl_priv.to_bytes(32, "big").hex())],
+        [copy_btn("Copy Solana address", u["wallet"]["address"]),
+         copy_btn("Copy HL address", _hl_address_from_priv(hl_priv))],
+        [("⬅️ Back — delete now", "seed:delete")],
+        [("👛 Wallets", "hub:wallets"), ("⬅️ Menu", "m:menu")],
+    ])
     seed = None
     hl_priv = None
     u["seed_export_last"] = int(time.time())
-    return "\x00SEED\x00" + text, SEED_EXPORT_KB
+    return "\x00SEED\x00" + text, export_kb
 
 
 
@@ -4043,7 +4108,7 @@ def live_trade_execute(u, chat_id):
                          "usd": pend.get("usd") or 0, "price": 0,
                          "pnl": 0, "fee": 0, "sig": sig})
     return (f"🔴 LIVE {pend['side'].upper()} {status}.\n"
-            f"Signature: {sig}\n"
+            f"Signature:\n{code(sig)}\n"
             f"https://solscan.io/tx/{sig}"), MODE_KB
 
 
@@ -4392,10 +4457,10 @@ def hl_perps_view(u):
     except Exception as e:
         return (f"📈 Live perps · Hyperliquid {hl_network()}\n"
                 f"Account read failed ({type(e).__name__}). "
-                f"Address: {addr}"), PERPS_KB
+                "Address:\n" + code(addr)), PERPS_KB
     margin = state.get("marginSummary") or {}
     lines = [f"📈 Live perps · Hyperliquid {hl_network()} · 🔴 LIVE",
-             f"Address: {addr}",
+             "Address (tap to copy):\n" + code(addr),
              f"Account value ${float(margin.get('accountValue', 0)):,.2f}"
              f" · margin used "
              f"${float(margin.get('totalMarginUsed', 0)):,.2f}"]
@@ -4859,7 +4924,8 @@ def withdraw_cmd(u, chat_id, args):
     u["pending_input"] = "confirm_withdraw"
     return (f"💸 LIVE withdraw ready — {amount:.6f} SOL"
             + (f" (~${amount * price:,.2f})" if price else "")
-            + f"\nFrom: {w['address']}\nTo: {dest}\n"
+            + "\nFrom:\n" + code(w["address"])
+              + "\nTo:\n" + code(dest) + "\n"
             "⚠️ Real funds, irreversible. Check the destination "
             "character by character.\nTap ✅ Confirm withdraw "
             "below, or ✖️ Cancel."), confirm_kb(
@@ -4892,8 +4958,9 @@ def withdraw_execute(u, chat_id):
                 "before retrying."), HUB_KB
     finally:
         seed = None
-    return (f"💸 Withdraw {status}: {pend['amount']:.6f} SOL → "
-            f"{pend['dest']}\nSignature: {sig}\n"
+    return (f"💸 Withdraw {status}: {pend['amount']:.6f} SOL →\n"
+            + code(pend["dest"])
+            + f"\nSignature:\n{code(sig)}\n"
             f"https://solscan.io/tx/{sig}"), HUB_KB
 
 
@@ -5041,8 +5108,9 @@ def bridge_cmd(u, chat_id, args):
     dst_txt = (f"{int(dst_amt) / 10 ** dst_dec:.6g} {dst_sym}"
                if dst_amt else f"{dst_sym} (see order)")
     return (f"🌉 LIVE bridge ready — {amount:g} {src_asset.upper()} "
-            f"Solana → ~{dst_txt} on {chain}\nRecipient: {recipient}\n"
-            f"Order: {d.get('orderId', '?')}\n"
+            f"Solana → ~{dst_txt} on {chain}\nRecipient:\n"
+            + code(recipient)
+            + f"\nOrder:\n{code(d.get('orderId', '?'))}\n"
             "⚠️ Real funds, solver-filled, fees included in quote. "
             "Fresh quote + simulate before broadcast.\n"
             "Tap ✅ Confirm bridge below, or ✖️ Cancel."
@@ -5074,8 +5142,10 @@ def bridge_execute(u, chat_id):
                 "before retrying."), HUB_KB
     finally:
         seed = None
-    return (f"🌉 Bridge {status} — order {d.get('orderId', '?')}\n"
-            f"Signature: {sig}\nhttps://solscan.io/tx/{sig}\n"
+    return (f"🌉 Bridge {status} — order:\n"
+            + code(d.get("orderId", "?"))
+            + f"\nSignature:\n{code(sig)}\n"
+            f"https://solscan.io/tx/{sig}\n"
             f"Track: /bridge status {d.get('orderId', '')}"), HUB_KB
 
 
@@ -5108,7 +5178,7 @@ def multiwallet_view(u):
              f"active: {u.get('active_wallet', 'main')}"]
     for name, rec in wallets.items():
         mark = "▶️" if name == u.get("active_wallet") else "·"
-        lines.append(f"{mark} {name}: {rec['address']}")
+        lines.append(f"{mark} {name}:\n  " + code(rec["address"]))
     if not wallets:
         lines.append("None yet. Demo never requires a wallet; live "
                      "generation is explicit + ✅ Confirm button.")
@@ -5129,7 +5199,8 @@ def wallet_switch(u, name):
                 f"Have: {', '.join(wallets) or 'none'}."), WALLET_KB
     u["active_wallet"] = name
     u["wallet"] = wallets[name]
-    return (f"👛 Active wallet: {name}\n{wallets[name]['address']}\n"
+    return (f"👛 Active wallet: {name}\n"
+            + code(wallets[name]["address"]) + "\n"
             "Live features now use this wallet."), WALLET_KB
 
 
@@ -5303,7 +5374,7 @@ def copy_live_view(u):
     c = u.get("copy_live") or {}
     lines = [f"🪞 Copy trading · {mode_label(u)}", gated_status_text()]
     if c.get("enabled"):
-        lines.append(f"▶️ Mirroring {c['target']}\n"
+        lines.append("▶️ Mirroring:\n" + code(c["target"]) + "\n"
                      f"${c['usd']:,.2f}/buy · cap "
                      f"${c.get('max_day', 0):g}/day · spent today "
                      f"${c.get('spent', 0):,.2f}\n/copy off stops "
@@ -5345,7 +5416,7 @@ def copy_live_prepare(u, args):
     u["pending_copy_live"] = {"target": target, "usd": usd,
                               "max_day": max_day}
     u["pending_input"] = "confirm_copy"
-    return (f"🪞 LIVE copy ready — mirror {target}\n"
+    return ("🪞 LIVE copy ready — mirror:\n" + code(target) + "\n"
             f"${usd:,.2f} per mirrored buy · ${max_day:g}/day cap · "
             "sells mirror their % sold.\n⚠️ Real funds, automatic "
             "execution (quote+simulate+slippage cap each trade). "
@@ -6784,7 +6855,7 @@ def scanner(u, mode="trending", chain=None, min_liq=1000, max_mcap=0,
             + f" · liq {_fmt_usd(liq)} · mcap {_fmt_usd(mcap)}"
             + (f" · age {age}" if age else "")
             + f" · 🟢{tx.get('buys', 0)} 🔴{tx.get('sells', 0)}"
-            + f" · rug {rs}/100\n   {bt['address']}")
+            + f" · rug {rs}/100\n   " + code(bt["address"]))
         key = pos_key(p["chainId"], bt["address"])
         ref = f"#s{i}_{abs(hash(key)) % 10**8}"
         u.setdefault("cb_refs", {})[ref] = key
@@ -6850,7 +6921,7 @@ def analysis_text(p, title):
             f"Narrative: {' '.join(narrative_tags(sym, name))}\n"
             f"Liq ${liq:,.0f} · MCap ${mcap:,.0f} · "
             f"mcap/liq {(mcap/liq if liq else 0):.1f}x"
-            f"{rug_extra(chain, ca)}\n{ca}")
+            f"{rug_extra(chain, ca)}\n" + code(ca))
 
 
 def sparkline_png(sym, points, title="CHART"):
@@ -7764,11 +7835,13 @@ def selftest():
     t, k = handle(state, chat, SOL)  # bare Solana CA paste
     check("bare Solana CA -> card + buy buttons",
           "$TEST" in t and "Solana" in t
-          and k["inline_keyboard"][0][0]["callback_data"] == f"buy:1:{sol_key}")
+          and k["inline_keyboard"][1][0]["callback_data"] == f"buy:1:{sol_key}"
+          and f"`{SOL}`" in t
+          and k["inline_keyboard"][0][0]["copy_text"]["text"] == SOL)
     t, k = handle(state, chat, EVM)  # bare EVM CA paste, auto-detect Base
     check("bare EVM CA -> auto-detect Base card",
           "Base" in t
-          and k["inline_keyboard"][0][0]["callback_data"] == f"buy:1:{evm_key}")
+          and k["inline_keyboard"][1][0]["callback_data"] == f"buy:1:{evm_key}")
     t, k = handle_callback(state, chat, f"buy:10:{sol_key}")
     u = state[str(chat)]
     check("button buy $10 Solana", "DEMO (paper) — bought $10" in t and sol_key in u["positions"])
@@ -8340,11 +8413,11 @@ def selftest():
               "MCap $100.00K" in t and "FDV $120.00K" in t
               and "liq/mcap 50.0%" in t and "m5: +1.5%" in t
               and "h24: +40.0%" in t and "b/s 2.50" in t
-              and "https://x.com/test" in t and "Pair: PairAddr111" in t
+              and "https://x.com/test" in t and "`PairAddr111`" in t
               and "Ladder:" in t
               and any(b.get("url", "").startswith("https://dexscreener.com")
                       for row in k["inline_keyboard"] for b in row)
-              and any(b["callback_data"].startswith("watch:")
+              and any(b.get("callback_data", "").startswith("watch:")
                       for row in k["inline_keyboard"] for b in row))
         t, k = handle(state, chat, f"/scan {SOL}")
         check("/scan <CA> -> intel card", "$TEST" in t and "MCap" in t)
@@ -8357,7 +8430,7 @@ def selftest():
                   "fresh pairs" in t and "$TEST" in t and "rug" in t
                   and any("intel" in b["text"]
                           for row in k["inline_keyboard"] for b in row)
-                  and any(b["callback_data"].startswith("buy:10:#s")
+                  and any(b.get("callback_data", "").startswith("buy:10:#s")
                           for row in k["inline_keyboard"] for b in row))
             t, k = handle(state, chat, "/scan trending 999999999")
             check("/scan impossible liq filter -> clear empty",
@@ -8914,9 +8987,13 @@ def selftest():
                   and _seed_back.hex() in t
                   and "Auto-deletes" in t
                   and "Anyone with these keys" in t
-                  and any(b["callback_data"] == "seed:delete"
+                  and any(b.get("callback_data") == "seed:delete"
                           for row in k["inline_keyboard"] for b in row)
-                  and _seed_back.hex() not in json.dumps(_st10))
+                  and _seed_back.hex() not in json.dumps(_st10)
+                  and f"`{_seed_back.hex()}`" in t
+                  and any((b.get("copy_text") or {}).get("text")
+                          == _seed_back.hex()
+                          for row in k["inline_keyboard"] for b in row))
             t, k = handle(_st10, _chat10, "/wallet export")
             check("seed export rate-limited after export",
                   "rate-limited" in t)
@@ -9364,6 +9441,12 @@ def selftest():
             else:
                 os.environ[_k] = _v
 
+    check("code formatting renders tap-to-copy HTML, escapes rest",
+          _tg_text("CA `abc<123>` & <CA>") == (
+              "CA <code>abc&lt;123&gt;</code> &amp; &lt;CA&gt;", "HTML")
+          and _tg_text("plain <CA>") == ("plain <CA>", None)
+          and kb([[copy_btn("Copy CA", "XYZ")]])["inline_keyboard"]
+          [0][0]["copy_text"]["text"] == "XYZ")
     _bad_names = ("demo " + "bot", "demo " + "trader", "demo-" + "only")
     _src = open(os.path.join(HERE, "telegram_bot.py")).read().lower()
     check("product naming is BX Trader, demo is a mode only",
