@@ -2,7 +2,7 @@
 
 **Live bot:** https://t.me/bxdemotrader_bot · **Web:** https://bx-demo-trader.vercel.app
 
-Trojan/Maestro-style multi-chain trading bot with two modes: **🟢 Demo** (default, paper trading) and **🔴 Live** (explicit typed confirmation + secure external credential setup, never keys/seed phrases in chat). **Live readiness: live execution is not configured yet** — no signer/backend is enabled, so live-mode trades refuse safely with a clear message and no fake fills. Demo trades are clearly labelled paper. Prices/intel from DexScreener, rug data from RugCheck/GoPlus.
+Trojan/Maestro-style multi-chain trading bot with two modes: **🟢 Demo** (default, paper trading) and **🔴 Live** (✅ Confirm LIVE button + generated/imported encrypted wallet + ✅ Confirm button per trade; never paste keys/seed phrases in chat — import uses a one-time secure HTTPS page, export is ephemeral auto-delete). **Live is configured**: Solana spot via Jupiter, Hyperliquid perps **mainnet** (capped $100 notional / 5x isolated), withdraw, bridge, multi-wallet, live limit/DCA/copy/sniper/anti-rug — all env-gated, capped and button-confirmed, with no fake fills. Demo trades are clearly labelled paper. Prices/intel from DexScreener, rug data from RugCheck/GoPlus. Health: https://bx-trader.onrender.com/health
 
 ## Web app — how to use
 1. Set demo balance ($5 / $50 / $100 / $1,000 / custom).
@@ -23,8 +23,8 @@ Trojan/Maestro-style multi-chain trading bot with two modes: **🟢 Demo** (defa
 - Slippage tolerance slider 1–50% (default 15%); simulated fill impact comes
   from trade size vs pool liquidity, capped by tolerance.
 
-## Telegram bot (multi-chain demo) — see DEPLOY.md
-`telegram_bot.py` — Python standard library only, no pip installs.
+## Telegram bot (multi-chain, demo + live) — see DEPLOY.md
+`telegram_bot.py` — stdlib + Pillow (cards) + cryptography (wallet encryption).
 **Chains: every chain DexScreener indexes** — Solana, Ethereum, Base,
 BSC, Arbitrum, TON, Polygon, Avalanche, Optimism, Linea, Scroll, Blast,
 zkSync, Mantle, Celo, Fantom/Sonic, Cronos, Gnosis, PulseChain, Sui,
@@ -58,7 +58,7 @@ Commands: `/start /chains /balance /addbalance /setbalance /setamount /buy <CA> 
 /positions /pnl /sell <CA> [pct] /journal /reset`. Auto-sell alerts (50% @ 2x,
 20% @ 5x, 15% @ 10x, 10% @ 25x, 5% moonbag, SL −50%) pushed to chat,
 checked every 15s, all chains.
-Selftest: `python3 telegram_bot.py --selftest` (177/177, 2026-12-22).
+Selftest: `python3 telegram_bot.py --selftest` (366/366 with cryptography installed, 2026-12-25).
 Go-live: BotFather `/newbot` → token via Secure Vault only,
 never chat → assistant writes `.env` (600) → `bash systemd/install.sh`
 (systemd service, run.sh fallback). Dry run: `--selftest`.
@@ -332,3 +332,28 @@ Selftest 349/349.
   rate limits (`BX_RATE_PER_MIN`) · admin `/keybackup` fingerprint.
 - Audit notes: `AUDIT-2026-12-25.md`. Selftest 366/366 with
   cryptography installed.
+
+## Command reference (improvement pack)
+`/fees` `/referral` · `/history [n]` `/tax [year]` `/export` ·
+`/bundler <CA>` `/rug <CA>` `/chart <CA>` · `/import [name]` ·
+`/wallet new|switch|list|export|import` · `/alertprice <CA> <price>`
+`/alerts [clear]` `/watch <CA>` · `/whale add|remove <addr>` ·
+`/sniper scan|live <usd> <maxDay>|off` · `/perps long|short|close` ·
+`/priority low|auto|high` `/mevprotect on|off` `/slippage <1-50>` ·
+`/rpc` `/health` · `/language en|es|fr|pt|ha|yo|ig` ·
+`/cardtheme dark|light|neon|gold` · `/support` `/terms` `/privacy` ·
+`/launch set|export|create` · `/backup` (send the file back to
+restore) · `/mode demo|live` · `/hub` full menu · admin `/admin`,
+`/keybackup`.
+
+## Server env (Render blueprint, render.yaml)
+Live gates: `BX_LIVE_EXECUTION`, `BX_WALLET_MASTER_KEY` (generated,
+back it up offline), `BX_PERPS_LIVE`, `BX_HL_NETWORK=mainnet`,
+`BX_HL_MAINNET_CONFIRM`, caps `BX_HL_MAX_NOTIONAL_USD=100`,
+`BX_HL_MAX_LEV=5`, `BX_WITHDRAW_LIVE`, `BX_BRIDGE_LIVE`,
+`BX_LIMIT_LIVE`, `BX_DCA_LIVE`, `BX_COPY_LIVE`, `BX_SNIPER_LIVE`,
+`BX_ANTIRUG_LIVE`, `BX_RATE_PER_MIN=40`, `BX_BOT_USERNAME`.
+Optional: `BX_SOLANA_RPC_URLS` (paid RPC, comma-separated),
+`BX_PLATFORM_FEE_BPS` + `BX_FEE_ACCOUNT` (fee collection, off by
+default), `BX_SUPPORT_CONTACT`, `BX_KEEPALIVE_URL`,
+`BX_LAUNCH_LIVE=0` (launch execution gated off).
