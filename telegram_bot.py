@@ -533,6 +533,15 @@ def main_kb(u):
     ])
 
 
+def _btn_dict(b):
+    """Button dict from a dict or a (label, data) tuple button."""
+    if isinstance(b, dict):
+        return b
+    if isinstance(b, (list, tuple)) and len(b) == 2:
+        return kb([[tuple(b)]])["inline_keyboard"][0][0]
+    return {"text": str(b), "callback_data": "m:menu"}
+
+
 def filter_keyboard(u, keyboard):
     """In live mode, strip demo-only buttons from any keyboard."""
     if not keyboard or u.get("mode") != "live":
@@ -543,10 +552,10 @@ def filter_keyboard(u, keyboard):
         hl_on = False
     rows = []
     for row in keyboard.get("inline_keyboard", []):
-        kept = [b for b in row
-                if (hl_on and b.get("callback_data") == "hub:perps")
-                or b.get("callback_data") not in DEMO_ONLY_CALLBACKS
-                and not str(b.get("callback_data", "")).startswith(
+        kept = [d for d in (_btn_dict(b) for b in row)
+                if (hl_on and d.get("callback_data") == "hub:perps")
+                or d.get("callback_data") not in DEMO_ONLY_CALLBACKS
+                and not str(d.get("callback_data", "")).startswith(
                     DEMO_ONLY_PREFIXES)]
         if kept:
             rows.append(kept)
@@ -4043,9 +4052,11 @@ def wallets_view(u):
                  "/withdraw · /bridge · /copy live …")
     lines.append("Never send a private key or seed phrase in chat.")
     if w:
-        rows = [[copy_btn("Copy Solana address", w["address"])]]
+        rows = kb([[copy_btn("Copy Solana address", w["address"])]])[
+            "inline_keyboard"]
         if _hl_addr:
-            rows.append([copy_btn("Copy HL address", _hl_addr)])
+            rows += kb([[copy_btn("Copy HL address", _hl_addr)]])[
+                "inline_keyboard"]
         rows += WALLET_KB["inline_keyboard"]
         return "\n".join(lines), {"inline_keyboard": rows}
     return "\n".join(lines), WALLET_KB
@@ -7088,6 +7099,7 @@ def _with_back_button(keyboard):
     and are left untouched."""
     rows = []
     for row in (keyboard or {}).get("inline_keyboard", []):
+        row = [_btn_dict(b) for b in row]
         if any(b.get("callback_data") == "seed:delete" for b in row):
             return keyboard
         kept = [dict(b) for b in row
@@ -8378,9 +8390,14 @@ def _log_update_error(kind, detail, e):
     from the operator seat, and a hiccup without the callback name
     is undiagnosable (2026-12-25)."""
     import traceback
+    _tb = e.__traceback__
+    while _tb is not None and _tb.tb_next is not None:
+        _tb = _tb.tb_next
+    _where = (f"{_tb.tb_frame.f_code.co_filename.rsplit('/', 1)[-1]}"
+              f":{_tb.tb_lineno}") if _tb else "?"
     _LAST_UPDATE_ERROR[0] = (int(time.time()), kind,
                              str(detail)[:60].replace(" ", "_"),
-                             type(e).__name__)
+                             type(e).__name__ + "@" + _where)
     slog("update_error", kind=kind, detail=str(detail)[:60],
          err=type(e).__name__)
     traceback.print_exception(type(e), e, e.__traceback__)
@@ -13224,11 +13241,24 @@ def selftest():
         check("chain_name unknown chain safe",
               chain_name("some-new-chain") == "Some-New-Chain"
               and chain_name("solana") == CHAINS["solana"]["name"])
-        _log_update_error("callback", "m:positions",
-                          RuntimeError("probe"))
+        try:
+            raise RuntimeError("probe")
+        except RuntimeError as _probe_e:
+            _log_update_error("callback", "m:positions", _probe_e)
         check("last error health recorded",
               _last_error_health().startswith(
-                  "callback:m:positions:RuntimeError@"))
+                  "callback:m:positions:RuntimeError@telegram_bot.py:"))
+        _wu = fresh_user()
+        _wu["mode"] = "live"
+        _wu["wallet"] = {"address": "Addr111", "chain": "solana",
+                         "kind": "bip39", "hl_address": "0xabc"}
+        _wu["wallets"] = {"main": _wu["wallet"]}
+        _wt, _wk = wallets_view(_wu)
+        check("wallets view copy buttons are dicts",
+              all(isinstance(b, dict)
+                  for row in _wk["inline_keyboard"] for b in row)
+              and _with_back_button(_wk)["inline_keyboard"][0][0][
+                  "callback_data"] == "nav:back")
     finally:
         globals()["TOKEN"] = _saved_token
 
