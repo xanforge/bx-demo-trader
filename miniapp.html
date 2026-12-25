@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BX Trader — Mini App</title>
+<meta name="description" content="BX Trader Telegram Mini App: demo + live multi-chain trading.">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:#0a0a0c;--card:#141418;--card2:#1b1b21;--line:#26262e;--txt:#f2f2f5;--mut:#9a9aa5;--grn:#22c55e;--red:#ef4444;--amb:#f59e0b;--acc:#a3e635;--blue:#38bdf8}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{background:var(--bg);color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding-bottom:calc(28px + env(safe-area-inset-bottom))}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+header{position:sticky;top:0;z-index:10;background:rgba(10,10,12,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);padding:calc(10px + env(safe-area-inset-top)) 16px 10px;display:flex;align-items:center;gap:10px}
+.logo{width:36px;height:36px;border-radius:10px;background:#000;border:1px solid var(--acc);display:flex;align-items:center;justify-content:center;font-weight:900;color:var(--acc);font-size:15px;flex:none}
+header h1{font-size:17px}header .sub{font-size:11px;color:var(--mut)}
+.badge{margin-left:auto;font-weight:800;font-size:11px;padding:5px 10px;border-radius:99px;letter-spacing:.5px;border:1px solid var(--line);background:var(--card2);color:var(--txt);cursor:pointer}
+.badge.demo{background:rgba(34,197,94,.15);color:var(--grn);border-color:rgba(34,197,94,.5)}
+.badge.live{background:rgba(239,68,68,.15);color:#fca5a5;border-color:rgba(239,68,68,.55)}
+main{max-width:760px;margin:0 auto;padding:14px 14px 0;display:flex;flex-direction:column;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px}
+.card h2{font-size:13px;text-transform:uppercase;letter-spacing:1.2px;color:var(--mut);margin-bottom:12px;display:flex;justify-content:space-between;align-items:center}
+.equity{font-size:36px;font-weight:900;letter-spacing:-.5px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-top:12px}
+.stat{background:var(--card2);border-radius:12px;padding:10px}
+.stat .k{font-size:10px;color:var(--mut);text-transform:uppercase;letter-spacing:.8px}
+.stat .v{font-size:15px;font-weight:800;margin-top:3px;word-break:break-word}
+.pos{color:var(--grn)}.neg{color:var(--red)}.mut{color:var(--mut)}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+button{border:1px solid var(--line);background:var(--card2);color:var(--txt);border-radius:10px;padding:9px 13px;font-size:14px;font-weight:700;cursor:pointer}
+button:active{transform:scale(.97)}button:disabled{opacity:.45}
+button.on{background:var(--acc);color:#000;border-color:var(--acc)}
+button.buy{background:var(--grn);color:#04150a;border:none;flex:1;padding:15px;font-size:17px;font-weight:900;border-radius:13px}
+button.buy.live{background:var(--red);color:#fff}
+button.ghost{background:transparent}
+input{background:#0d0d10;border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:11px 12px;font-size:15px;width:100%}
+input:focus{outline:none;border-color:var(--acc)}
+label{font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.8px;display:block;margin:12px 0 6px}
+.tok{display:flex;align-items:center;gap:11px;padding:11px 4px;border-bottom:1px solid var(--line);cursor:pointer}
+.tok:last-child{border-bottom:none}
+.tok img{width:38px;height:38px;border-radius:50%;background:var(--card2);object-fit:cover;flex:none}
+.tok .nm{font-weight:800;font-size:15px}.tok .sm{font-size:12px;color:var(--mut)}
+.tok .rt{margin-left:auto;text-align:right}.tok .pr{font-weight:800;font-size:14px}
+.chg{font-size:12px;font-weight:800}
+.kv{display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;font-size:13px;margin-top:12px}
+.kv .k{color:var(--mut)}.kv .v{text-align:right;font-weight:700;word-break:break-all}
+.position{border:1px solid var(--line);border-radius:13px;padding:13px;margin-bottom:10px;background:var(--card2)}
+.position .top{display:flex;justify-content:space-between;align-items:baseline}
+.position .sym{font-weight:900;font-size:16px}.mult{font-size:20px;font-weight:900}
+.bar{height:6px;background:#0d0d10;border-radius:99px;margin:10px 0;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--acc);border-radius:99px}
+.rules{font-size:12px;color:var(--mut);display:flex;gap:10px;flex-wrap:wrap}
+.rules b.done{color:var(--grn);text-decoration:line-through}
+.jrow{padding:8px 2px;border-bottom:1px solid var(--line);font-size:13px}
+.jrow:last-child{border-bottom:none}
+.small{font-size:12px;color:var(--mut);line-height:1.55}
+.warn{border-radius:12px;padding:11px 13px;font-size:13px;margin-top:10px;line-height:1.5;white-space:pre-wrap;word-break:break-word}
+.warn.bad{background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.45)}
+.warn.mid{background:rgba(245,158,11,.10);border:1px solid rgba(245,158,11,.4)}
+.warn.good{background:rgba(34,197,94,.10);border:1px solid rgba(34,197,94,.4)}
+a{color:var(--blue);text-decoration:none}
+#toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(90px);background:#1f2937;color:#fff;padding:13px 18px;border-radius:13px;font-weight:700;font-size:14px;z-index:50;transition:transform .25s;max-width:92vw;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.5);white-space:pre-wrap}
+#toast.show{transform:translateX(-50%) translateY(0)}
+.tabs{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px}
+.tabs button{flex:none}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">BX</div>
+  <div><h1>BX Trader</h1><div class="sub" id="who">Telegram Mini App</div></div>
+  <button class="badge demo" id="modeBadge">🟢 DEMO</button>
+</header>
+<main>
+  <div id="authWarn" class="warn mid" style="display:none">Open this app inside Telegram (bot menu button or /app) to load your BX book. Trending below is public preview only — no trading outside Telegram.</div>
+
+  <section class="card">
+    <h2><span>Portfolio</span><button class="ghost" id="refreshBtn" style="padding:4px 10px;font-size:12px">↻ Refresh</button></h2>
+    <div class="equity mono" id="equity">–</div>
+    <div class="small" id="equitySub">Loading your book…</div>
+    <div class="grid3">
+      <div class="stat"><div class="k">Cash (demo)</div><div class="v mono" id="cash">–</div></div>
+      <div class="stat"><div class="k">In positions</div><div class="v mono" id="inPos">–</div></div>
+      <div class="stat"><div class="k">Realized PnL</div><div class="v mono" id="realized">–</div></div>
+      <div class="stat"><div class="k">Unrealized</div><div class="v mono" id="unrealized">–</div></div>
+      <div class="stat"><div class="k">Fees paid</div><div class="v mono" id="feesPaid">–</div></div>
+      <div class="stat"><div class="k">Per trade</div><div class="v mono" id="perTrade">–</div></div>
+    </div>
+    <div id="demoBalBox">
+      <label>Add demo balance</label>
+      <div class="row">
+        <button data-add="5">+$5</button><button data-add="25">+$25</button><button data-add="100">+$100</button>
+        <input id="addCustom" type="number" min="0.01" step="any" placeholder="Custom $" style="flex:1;min-width:100px">
+        <button id="addBtn">Add</button>
+      </div>
+    </div>
+    <div class="small" id="walletLine" style="margin-top:10px"></div>
+  </section>
+
+  <section class="card">
+    <h2>Trade</h2>
+    <div class="row">
+      <input id="caInput" placeholder="Paste CA, link, or $ticker…" style="flex:1;min-width:200px" autocomplete="off">
+      <button id="caGo" class="on">Load</button>
+    </div>
+    <div id="tokenBox" style="margin-top:6px"></div>
+    <div id="tradeBox" style="display:none">
+      <label>Amount (USD)</label>
+      <div class="row" id="amtPresets">
+        <button data-amt="1">$1</button><button data-amt="5">$5</button><button data-amt="10">$10</button><button data-amt="25">$25</button>
+        <input id="amtCustom" type="number" min="0.01" step="any" placeholder="Custom" style="flex:1;min-width:90px">
+      </div>
+      <div class="row" style="margin-top:14px"><button class="buy" id="buyBtn">BUY</button></div>
+      <div class="small" id="buyNote" style="margin-top:8px"></div>
+    </div>
+    <div id="tradeResult"></div>
+  </section>
+
+  <section class="card">
+    <h2>Open positions <span class="mut" id="posCount" style="text-transform:none;letter-spacing:0"></span></h2>
+    <div id="positions"><div class="small">Loading…</div></div>
+  </section>
+
+  <section class="card">
+    <h2>Discover</h2>
+    <div class="tabs">
+      <button data-feed="trending" class="on">🔥 Trending</button>
+      <button data-feed="new">🆕 New pairs</button>
+      <button data-feed="boosted">🚀 Boosted</button>
+    </div>
+    <div id="trending" style="margin-top:8px"><div class="small">Loading live pairs…</div></div>
+    <div class="small" style="margin-top:8px">DexScreener feeds — trending ≠ safe. Check liquidity, age and holders before every buy.</div>
+  </section>
+
+  <section class="card">
+    <h2>Watchlist</h2>
+    <div id="watchlist"><div class="small">—</div></div>
+  </section>
+
+  <section class="card">
+    <h2>Journal</h2>
+    <div id="journal"><div class="small">—</div></div>
+  </section>
+
+  <section class="card">
+    <h2>More in the bot</h2>
+    <div class="small" id="gatedLine"></div>
+    <div class="row" style="margin-top:12px">
+      <button id="openBot">Open @__BOT_USERNAME__</button>
+      <button id="closeApp" class="ghost">Close app</button>
+    </div>
+    <div class="small" style="margin-top:10px">Perps, sniper, copy, limit/DCA, exits, withdraw, bridge and seed export live in the bot chat with button confirmations. Never send private keys or seed phrases in chat or in this app.</div>
+  </section>
+</main>
+<div id="toast"></div>
+<script>
+"use strict";
+const tg = window.Telegram && window.Telegram.WebApp;
+const BOT = "__BOT_USERNAME__";
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const fmt$ = n => (n < 0 ? "-$" : "$") + Math.abs(+n || 0).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+const fmtP = p => p >= 1 ? "$"+(+p).toFixed(4) : p >= 0.01 ? "$"+(+p).toFixed(5) : "$"+(+p).toPrecision(3);
+const fmtBig = n => n >= 1e9 ? "$"+(n/1e9).toFixed(2)+"B" : n >= 1e6 ? "$"+(n/1e6).toFixed(2)+"M" : n >= 1e3 ? "$"+(n/1e3).toFixed(1)+"K" : fmt$(n);
+const pct = n => (n >= 0 ? "+" : "") + (+n || 0).toFixed(1) + "%";
+const cls = n => n >= 0 ? "pos" : "neg";
+let S = null, current = null, amount = 5, feed = "trending", busy = false;
+
+if (tg) { try { tg.ready(); tg.expand(); } catch(e){} }
+const initData = tg ? (tg.initData || "") : "";
+const tgUser = tg && tg.initDataUnsafe ? tg.initDataUnsafe.user : null;
+if (tgUser) $("who").textContent = "Hi " + (tgUser.first_name || "trader") + " · same book as the bot";
+if (!initData) $("authWarn").style.display = "block";
+
+function toast(msg){ const t=$("toast"); t.textContent=msg; t.classList.add("show"); clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove("show"),4200); }
+function haptic(kind){ try{ tg && tg.HapticFeedback && tg.HapticFeedback.notificationOccurred(kind||"success"); }catch(e){} }
+function confirmBox(msg){
+  return new Promise(res => {
+    if (tg && tg.showConfirm) tg.showConfirm(msg, ok => res(!!ok));
+    else res(window.confirm(msg));
+  });
+}
+async function api(action, extra){
+  const r = await fetch("/api/app", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify(Object.assign({action, initData}, extra || {}))});
+  let d = {}; try { d = await r.json(); } catch(e){}
+  if (!r.ok || d.ok === false) throw new Error(d.error || d.message || ("HTTP " + r.status));
+  return d;
+}
+function resultBox(text, kind){
+  $("tradeResult").innerHTML = text ? `<div class="warn ${kind||"good"}">${esc(text)}</div>` : "";
+}
+async function guard(fn){
+  if (busy) return; busy = true;
+  try { await fn(); } catch(e){ toast("⚠️ " + e.message); haptic("error"); }
+  finally { busy = false; }
+}
+
+function renderState(){
+  if (!S) return;
+  const live = S.mode === "live";
+  const badge = $("modeBadge");
+  badge.textContent = live ? "🔴 LIVE — tap for demo" : "🟢 DEMO — tap for live";
+  badge.className = "badge " + (live ? "live" : "demo");
+  $("equity").textContent = fmt$(S.equity);
+  $("equitySub").innerHTML = (live ? "🔴 LIVE mode — real funds on confirmed trades. " : "🟢 Demo (paper) — no real funds. ")
+    + `Started ${fmt$(S.start)} · PnL <b class="${cls(S.equity - S.start)}">${fmt$(S.equity - S.start)}</b> · ladder ${esc(S.ladder)}`;
+  $("cash").textContent = fmt$(S.cash);
+  $("inPos").textContent = fmt$(S.in_positions);
+  $("realized").innerHTML = `<span class="${cls(S.realized)}">${fmt$(S.realized)}</span>`;
+  $("unrealized").innerHTML = `<span class="${cls(S.unrealized)}">${fmt$(S.unrealized)}</span>`;
+  $("feesPaid").textContent = fmt$(S.fees);
+  $("perTrade").textContent = fmt$(S.amount);
+  amount = S.amount || amount;
+  document.querySelectorAll("#amtPresets button").forEach(b => b.classList.toggle("on", +b.dataset.amt === amount));
+  $("demoBalBox").style.display = live ? "none" : "block";
+  const w = S.wallets || [];
+  $("walletLine").innerHTML = w.length
+    ? "👛 " + w.map(x => `${x.active ? "▶️ " : ""}${esc(x.name)} <span class="mono">${esc(x.address.slice(0,6))}…${esc(x.address.slice(-4))}</span>`).join(" · ")
+      + (S.hl_address ? `<br>Hyperliquid (${esc(S.perps_network)}): <span class="mono">${esc(S.hl_address.slice(0,6))}…${esc(S.hl_address.slice(-4))}</span>` : "")
+    : "👛 No wallet yet — demo never requires one. Live wallet generation is in the bot (Wallets → Generate).";
+  $("gatedLine").textContent = "Live features: " + Object.entries(S.gated || {})
+    .map(([k,v]) => `${v ? "✅" : "⛔"} ${k}`).join(" · ")
+    + ` · perps ${S.perps_network}${S.perps_configured ? " ✅" : " ⛔"}`;
+  const poss = S.positions || [];
+  $("posCount").textContent = poss.length ? poss.length + " open" : "";
+  $("positions").innerHTML = poss.length ? poss.map(p => `
+    <div class="position">
+      <div class="top"><span class="sym">$${esc(p.sym)} <span class="mut" style="font-size:12px">[${esc(p.chain_name)}]</span></span>
+      <span class="mult ${cls(p.mult - 1)}">${p.mult.toFixed(2)}x</span></div>
+      <div class="small">Entry ${fmtP(p.avg)} → now ${fmtP(p.price)} · value <b>${fmt$(p.value)}</b> · PnL <b class="${cls(p.pnl)}">${fmt$(p.pnl)}</b></div>
+      <div class="bar"><i style="width:${Math.min(100, p.mult/5*100)}%"></i></div>
+      <div class="rules"><span>🛑 SL 0.50x</span><b class="${p.tp1?"done":""}">🎯 50% @ 2x</b><b class="${p.tp2?"done":""}">🎯 20% @ 5x</b><b class="${p.tp3?"done":""}">🎯 15% @ 10x</b><b class="${p.tp4?"done":""}">🎯 10% @ 25x</b><span>🚀 5% moonbag</span></div>
+      <div class="row" style="margin-top:11px">
+        <button data-sell="25" data-ca="${esc(p.ca)}" data-chain="${esc(p.chain)}">Sell 25%</button>
+        <button data-sell="50" data-ca="${esc(p.ca)}" data-chain="${esc(p.chain)}">Sell 50%</button>
+        <button data-sell="100" data-ca="${esc(p.ca)}" data-chain="${esc(p.chain)}" style="border-color:var(--red);color:var(--red)">Sell all</button>
+        <button class="ghost" data-load="${esc(p.ca)}" data-chain="${esc(p.chain)}">View</button>
+      </div>
+    </div>`).join("")
+    : '<div class="small">No open positions. Load a token above or tap one in Discover.</div>';
+  const wl = S.watchlist || [];
+  $("watchlist").innerHTML = wl.length ? wl.map(x => `
+    <div class="tok" data-load="${esc(x.ca)}" data-chain="${esc(x.chain)}">
+      <div><div class="nm">$${esc(x.sym)}</div><div class="sm">${esc(x.chain)} · watched @ ${fmtP(x.price)}</div></div>
+    </div>`).join("") : '<div class="small">Nothing watched yet — /watch &lt;CA&gt; in the bot.</div>';
+  const j = S.journal || [];
+  $("journal").innerHTML = j.length ? j.map(x => `<div class="jrow">${esc(x)}</div>`).join("")
+    : '<div class="small">Trades will land here.</div>';
+  renderBuyBtn();
+  bindDynamic();
+}
+function renderBuyBtn(){
+  const b = $("buyBtn"); if (!current) return;
+  const live = S && S.mode === "live";
+  b.className = "buy" + (live ? " live" : "");
+  b.textContent = `${live ? "🔴 LIVE BUY" : "BUY"} ${fmt$(amount)} of $${current.symbol}`;
+  $("buyNote").textContent = live
+    ? "Live Solana spot only: quote + dry-run first, then you confirm in this app before broadcast. Real funds."
+    : "Demo fill at live DexScreener price + simulated impact. Auto-sell ladder arms on entry.";
+}
+async function loadState(){
+  if (!initData) { $("equitySub").textContent = "Not signed in via Telegram."; return; }
+  const d = await api("state");
+  S = d.state; renderState();
+}
+function tokenHtml(t){
+  const ch = t.price_change || {};
+  return `<div class="tok" style="cursor:default">
+    ${t.image ? `<img src="${esc(t.image)}" onerror="this.style.display='none'">` : `<img alt="">`}
+    <div><div class="nm">$${esc(t.symbol)} <span class="mut" style="font-weight:600">${esc(t.name)}</span></div>
+    <div class="sm mono">${esc(t.ca.slice(0,6))}…${esc(t.ca.slice(-4))} · ${esc(t.chain_name)} · ${esc(t.dex || "")}</div></div>
+    <div class="rt"><div class="pr mono">${fmtP(t.price)}</div><div class="chg ${cls(ch.h1||0)}">${pct(ch.h1||0)} 1h</div></div></div>
+    <div class="kv">
+      <span class="k">Market cap</span><span class="v">${fmtBig(t.mcap||0)}</span>
+      <span class="k">Liquidity</span><span class="v">${fmtBig(t.liquidity||0)}</span>
+      <span class="k">5m / 1h / 24h</span><span class="v"><span class="${cls(ch.m5||0)}">${pct(ch.m5||0)}</span> · <span class="${cls(ch.h1||0)}">${pct(ch.h1||0)}</span> · <span class="${cls(ch.h24||0)}">${pct(ch.h24||0)}</span></span>
+      <span class="k">Txns 1h (B/S)</span><span class="v">${t.buys_1h||0} / ${t.sells_1h||0}</span>
+      <span class="k">Volume 24h</span><span class="v">${fmtBig(t.volume_24h||0)}</span>
+      <span class="k">CA (tap row to copy)</span><span class="v mono" id="caCopy" style="cursor:pointer">${esc(t.ca)}</span>
+    </div>
+    ${t.liquidity < 15000 ? '<div class="warn mid">⚠️ Thin liquidity — heavy slippage / exit risk.</div>' : ""}
+    ${t.url ? `<div class="small" style="margin-top:8px"><a href="${esc(t.url)}" target="_blank" rel="noopener">DexScreener chart ↗</a></div>` : ""}`;
+}
+async function loadToken(query, chain){
+  $("tokenBox").innerHTML = '<div class="small" style="padding:12px 0">Loading live pair…</div>';
+  const d = await api("token", {query, chain: chain || ""});
+  if (d.results && d.results.length && !d.token) {
+    $("tokenBox").innerHTML = d.results.map(t => `
+      <div class="tok" data-load="${esc(t.ca)}" data-chain="${esc(t.chain)}">
+        ${t.image ? `<img src="${esc(t.image)}" onerror="this.style.display='none'">` : `<img alt="">`}
+        <div><div class="nm">$${esc(t.symbol)} <span class="mut" style="font-weight:600">${esc(t.name)}</span></div>
+        <div class="sm">${esc(t.chain_name)} · MC ${fmtBig(t.mcap||0)} · Liq ${fmtBig(t.liquidity||0)}</div></div>
+        <div class="rt"><div class="pr mono">${fmtP(t.price)}</div><div class="chg ${cls((t.price_change||{}).h1||0)}">${pct((t.price_change||{}).h1||0)} 1h</div></div>
+      </div>`).join("");
+    $("tradeBox").style.display = "none"; bindDynamic(); return;
+  }
+  current = d.token;
+  $("tokenBox").innerHTML = tokenHtml(current);
+  $("tradeBox").style.display = "block";
+  const cc = $("caCopy");
+  if (cc) cc.onclick = async () => { try { await navigator.clipboard.writeText(current.ca); toast("CA copied"); } catch(e){ toast(current.ca); } };
+  renderBuyBtn();
+}
+async function loadFeed(){
+  $("trending").innerHTML = '<div class="small">Loading live pairs…</div>';
+  try {
+    const d = await api("trending", {feed});
+    const list = d.tokens || [];
+    $("trending").innerHTML = list.length ? list.map(t => `
+      <div class="tok" data-load="${esc(t.ca)}" data-chain="${esc(t.chain)}">
+        ${t.image ? `<img src="${esc(t.image)}" onerror="this.style.display='none'">` : `<img alt="">`}
+        <div><div class="nm">$${esc(t.symbol)}</div><div class="sm">${esc(t.chain_name)} · MC ${fmtBig(t.mcap||0)} · Liq ${fmtBig(t.liquidity||0)}</div></div>
+        <div class="rt"><div class="pr mono">${fmtP(t.price)}</div><div class="chg ${cls((t.price_change||{}).h1||0)}">${pct((t.price_change||{}).h1||0)} 1h</div></div>
+      </div>`).join("") : '<div class="small">No pairs returned right now.</div>';
+    bindDynamic();
+  } catch(e){ $("trending").innerHTML = '<div class="small">Feed unavailable right now — paste a CA above.</div>'; }
+}
+function bindDynamic(){
+  document.querySelectorAll("[data-load]").forEach(el => el.onclick = () => guard(async () => {
+    await loadToken(el.dataset.load, el.dataset.chain);
+    window.scrollTo({top:0, behavior:"smooth"});
+  }));
+  document.querySelectorAll("[data-sell]").forEach(el => el.onclick = () => guard(async () => {
+    const live = S && S.mode === "live";
+    if (!(await confirmBox(`${live ? "🔴 LIVE sell" : "Sell"} ${el.dataset.sell}% of this position?`))) return;
+    const d = await api("sell", {ca: el.dataset.ca, chain: el.dataset.chain, pct: +el.dataset.sell});
+    if (d.need_confirm) {
+      resultBox(d.message, "mid");
+      if (await confirmBox(d.message + "\n\n✅ Confirm trade?")) {
+        const c = await api("confirm_trade");
+        resultBox(c.message, "good"); toast("Done"); haptic();
+      } else { await api("cancel_pending"); resultBox("Cancelled — nothing sent.", "mid"); }
+    } else { resultBox(d.message, "good"); toast("Sold"); haptic(); }
+    if (d.state) { S = d.state; renderState(); } else await loadState();
+  }));
+}
+$("caGo").onclick = () => guard(async () => { const q = $("caInput").value.trim(); if (q) await loadToken(q); });
+$("caInput").addEventListener("keydown", e => { if (e.key === "Enter") $("caGo").click(); });
+document.querySelectorAll("#amtPresets button").forEach(b => b.onclick = () => {
+  amount = +b.dataset.amt;
+  document.querySelectorAll("#amtPresets button").forEach(x => x.classList.toggle("on", x === b));
+  renderBuyBtn();
+});
+$("amtCustom").addEventListener("input", e => { const v = parseFloat(e.target.value); if (v > 0) { amount = v; renderBuyBtn(); } });
+$("buyBtn").onclick = () => guard(async () => {
+  if (!current) return;
+  if (!initData) { toast("Open in Telegram to trade"); return; }
+  const live = S && S.mode === "live";
+  if (!(await confirmBox(`${live ? "🔴 LIVE BUY" : "Demo buy"} ${fmt$(amount)} of $${current.symbol} on ${current.chain_name}?`))) return;
+  const d = await api("buy", {ca: current.ca, chain: current.chain, usd: amount});
+  if (d.need_confirm) {
+    resultBox(d.message, "mid");
+    if (await confirmBox(d.message + "\n\n✅ Confirm trade?")) {
+      const c = await api("confirm_trade");
+      resultBox(c.message, "good"); toast("Done"); haptic();
+      if (c.state) { S = c.state; renderState(); }
+    } else { await api("cancel_pending"); resultBox("Cancelled — nothing sent.", "mid"); }
+  } else {
+    resultBox(d.message, "good"); toast("Bought"); haptic();
+    if (d.state) { S = d.state; renderState(); } else await loadState();
+  }
+});
+document.querySelectorAll("[data-add]").forEach(b => b.onclick = () => guard(async () => {
+  const d = await api("addbalance", {usd: +b.dataset.add});
+  S = d.state; renderState(); toast(d.message);
+}));
+$("addBtn").onclick = () => guard(async () => {
+  const v = parseFloat($("addCustom").value); if (!(v > 0)) { toast("Enter an amount"); return; }
+  const d = await api("addbalance", {usd: v});
+  S = d.state; renderState(); toast(d.message);
+});
+$("modeBadge").onclick = () => guard(async () => {
+  if (!initData) { toast("Open in Telegram to switch modes"); return; }
+  const live = S && S.mode === "live";
+  if (live) {
+    const d = await api("mode", {target: "demo"});
+    S = d.state; renderState(); toast(d.message);
+  } else {
+    if (!(await confirmBox("🔴 Switch to LIVE mode?\n\nReal money will be at risk. Every trade still needs a confirm step before broadcast. Never send private keys or seed phrases."))) return;
+    const d = await api("mode", {target: "live", confirm: true});
+    S = d.state; renderState(); toast(d.message); haptic("warning");
+  }
+});
+document.querySelectorAll("[data-feed]").forEach(b => b.onclick = () => {
+  feed = b.dataset.feed;
+  document.querySelectorAll("[data-feed]").forEach(x => x.classList.toggle("on", x === b));
+  loadFeed();
+});
+$("refreshBtn").onclick = () => guard(async () => { await loadState(); await loadFeed(); toast("Refreshed"); });
+$("openBot").onclick = () => {
+  const url = "https://t.me/" + BOT;
+  if (tg && tg.openTelegramLink) tg.openTelegramLink(url); else window.open(url, "_blank");
+};
+$("closeApp").onclick = () => { if (tg && tg.close) tg.close(); };
+guard(async () => { await loadState(); });
+loadFeed();
+setInterval(() => { if (initData && !busy) loadState().catch(()=>{}); }, 30000);
+</script>
+</body>
+</html>

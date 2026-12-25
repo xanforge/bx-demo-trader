@@ -14,6 +14,11 @@ services:
     envVars:
       - key: BX_MODE
         value: webhook
+      # Public base for webhook, secure import page and Mini App (/app).
+      - key: PUBLIC_URL
+        value: https://bx-trader.onrender.com
+      - key: BX_MINIAPP_URL
+        value: https://bx-trader.onrender.com/app
       - key: PYTHON_VERSION
         value: "3.12.7"
       - key: TELEGRAM_BOT_TOKEN

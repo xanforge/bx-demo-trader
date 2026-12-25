@@ -294,10 +294,36 @@ def kb(rows):
         if isinstance(d, tuple) and d and d[0] == "copy":
             # Telegram copy_text button: tap copies to clipboard.
             return {"text": t, "copy_text": {"text": str(d[1])[:256]}}
+        if isinstance(d, tuple) and d and d[0] == "webapp":
+            # Telegram Mini App button: opens the web app in Telegram.
+            return {"text": t, "web_app": {"url": str(d[1])}}
         return {"text": t, "url": d} if str(d).startswith("http") \
             else {"text": t, "callback_data": d}
     return {"inline_keyboard": [[btn(t, d) for t, d in row]
                                 for row in rows]}
+
+
+def public_url():
+    """Public HTTPS base of this service (webhook + Mini App)."""
+    return (os.environ.get("PUBLIC_URL")
+            or os.environ.get("RENDER_EXTERNAL_URL", "")
+            or "https://bx-trader.onrender.com").strip().rstrip("/")
+
+
+def miniapp_url():
+    return (os.environ.get("BX_MINIAPP_URL", "").strip().rstrip("/")
+            or public_url() + "/app")
+
+
+def app_button():
+    return ("📱 Open BX App", ("webapp", miniapp_url()))
+
+
+def with_app_button(keyboard):
+    rows = [[{"text": app_button()[0],
+              "web_app": {"url": miniapp_url()}}]]
+    rows += (keyboard or {}).get("inline_keyboard", [])
+    return {"inline_keyboard": rows}
 
 
 def code(x):
@@ -353,14 +379,15 @@ DEMO_ONLY_PREFIXES = ("perp:", "perppick:", "perpsym:", "perplong:",
 
 def main_kb(u):
     if u.get("mode") != "live":
-        return MAIN_KB
+        return with_app_button(MAIN_KB)
     try:
         hl_on = hl_configured()
     except Exception:
         hl_on = False
     if not hl_on:
-        return LIVE_MAIN_KB
+        return with_app_button(LIVE_MAIN_KB)
     return kb([
+        [app_button()],
         [("👛 Wallets", "hub:wallets"), ("📈 Perps", "hub:perps")],
         [("👁️ Watchlist", "m:watchlist"),
          ("🎯 Set amount", "m:amount")],
@@ -5646,7 +5673,7 @@ def hub_view(u):
                  "limit, DCA, copy, exits. Demo is the default; live needs "
                  "/mode live + the ✅ Confirm button. Never send keys/"
                  "seed phrases in chat.\n" + gated_status_text())
-    return "\n".join(lines), HUB_KB
+    return "\n".join(lines), with_app_button(HUB_KB)
 
 
 def hub_section_view(u, section):
@@ -5848,6 +5875,7 @@ HELP = ("✦ BX Trader — multi-chain trading bot.\n"
         "✅ Confirm LIVE button, then wallet generation prompt; never send "
         "keys/seed phrases in chat)\n"
         "/hub — all-features menu (demo default)\n"
+        "/app — 📱 BX Trader Mini App (same book, in Telegram)\n"
         "Live gated+capped: /wallet new|switch|list|export · "
         "/withdraw <addr> <SOL> · /bridge sol|usdc <amt> <chain> "
         "<evmAddr> [usdc] · /perps (Hyperliquid) · live /limit /dca "
@@ -6049,6 +6077,15 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         return chains_text(), MAIN_KB
     if cmd in ("/hub", "/trojan"):
         return hub_view(u)
+    if cmd in ("/app", "/miniapp", "/webapp"):
+        return (f"📱 BX Trader Mini App · {mode_label(u)}\n"
+                "Same book as this chat: portfolio, trade, positions, "
+                "trending, watchlist, journal, demo/live switch. "
+                "Live trades still quote + dry-run + ✅ Confirm in-app "
+                "before broadcast.\n" + miniapp_url()), kb([
+                    [app_button()],
+                    [("🧭 Hub", "m:hub"), ("⬅️ Menu", "m:menu")],
+                ])
     if cmd == "/wallet":
         if args and args[0].lower() in ("generate", "new"):
             return wallet_generate_start(
@@ -7684,6 +7721,7 @@ COMMANDS = [
     {"command": "size", "description": "Clip size by risk %: /size 2"},
     {"command": "mode", "description": "Demo/live mode switch (demo default)"},
     {"command": "hub", "description": "All features menu (Trojan-style)"},
+    {"command": "app", "description": "📱 Open BX Trader Mini App"},
     {"command": "portfolio", "description": "Portfolio: equity, positions, orders"},
     {"command": "copy", "description": "Copy: /copy <name> demo, /copy live <wallet> <usd>"},
     {"command": "rewards", "description": "Rewards: quests XP + badges"},
@@ -7837,6 +7875,337 @@ def process_update(state, upd):
         save_state(state)
 
 
+
+# ---------- Telegram Mini App (web app) ----------
+# Served by the same service at GET /app; JSON API at POST /api/app.
+# Auth = Telegram WebApp initData HMAC validation against the bot
+# token (never trust the client-supplied user id without the hash).
+# The Mini App shares the exact per-chat book with the bot: in a
+# private chat chat_id == user_id, so state key = validated user id.
+# Demo trades run the same engine as chat; live trades run the same
+# quote -> simulate -> ✅ Confirm (in-app) -> broadcast path. No keys
+# or seed phrases are accepted or returned by this API — wallet data
+# is public addresses only.
+
+def validate_init_data(init_data, token=None, max_age=86400):
+    """Telegram WebApp initData -> user dict, or None if invalid.
+    https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app"""
+    import hashlib
+    token = TOKEN if token is None else token
+    if not init_data or not token or len(init_data) > 8192:
+        return None
+    try:
+        pairs = urllib.parse.parse_qsl(init_data, keep_blank_values=True)
+        fields = dict(pairs)
+        given = fields.pop("hash", "")
+        if not given:
+            return None
+        check = "\n".join(f"{k}={fields[k]}" for k in sorted(fields))
+        secret = hmac.new(b"WebAppData", token.encode(),
+                          hashlib.sha256).digest()
+        expect = hmac.new(secret, check.encode(),
+                          hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(expect, given):
+            return None
+        auth_date = int(fields.get("auth_date") or 0)
+        if not auth_date or time.time() - auth_date > max_age \
+                or auth_date - time.time() > 300:
+            return None
+        tg_user = json.loads(fields.get("user") or "{}")
+        if not isinstance(tg_user, dict) or not tg_user.get("id"):
+            return None
+        tg_user["id"] = int(tg_user["id"])
+        return tg_user
+    except Exception:
+        return None
+
+
+def miniapp_html():
+    try:
+        with open(os.path.join(HERE, "miniapp.html")) as f:
+            page = f.read()
+    except OSError:
+        page = ("<!doctype html><meta name=viewport content='width="
+                "device-width,initial-scale=1'><title>BX Trader</title>"
+                "<body style='font-family:sans-serif;background:#0a0a0c;"
+                "color:#eee;padding:24px'><h1>BX Trader</h1>"
+                "<p>Mini App file missing on server — use the bot chat."
+                "</p></body>")
+    try:
+        username = bot_username()
+    except Exception:
+        username = "bxdemotrader_bot"
+    return page.replace("__BOT_USERNAME__", username)
+
+
+def _pair_payload(p):
+    if not p:
+        return None
+    bt = p.get("baseToken") or {}
+    chain = p.get("chainId") or ""
+    tx = (p.get("txns") or {}).get("h1") or {}
+    return {
+        "ca": bt.get("address", ""), "symbol": bt.get("symbol", "?"),
+        "name": bt.get("name", ""), "chain": chain,
+        "chain_name": chain_name(chain) if chain else "",
+        "dex": p.get("dexId", ""),
+        "price": float(p.get("priceUsd") or 0),
+        "mcap": p.get("marketCap") or p.get("fdv") or 0,
+        "liquidity": (p.get("liquidity") or {}).get("usd") or 0,
+        "volume_24h": (p.get("volume") or {}).get("h24") or 0,
+        "price_change": p.get("priceChange") or {},
+        "buys_1h": tx.get("buys") or 0, "sells_1h": tx.get("sells") or 0,
+        "image": (p.get("info") or {}).get("imageUrl", ""),
+        "url": p.get("url", ""),
+        "pair_created_at": p.get("pairCreatedAt"),
+    }
+
+
+def app_state_payload(u):
+    """Public-safe snapshot of one user's book. No secrets, ever:
+    wallet entries expose name + public address only."""
+    positions = []
+    in_pos = unreal = 0.0
+    for key, pos in u["positions"].items():
+        price = pos.get("price", pos["avg"])
+        value = pos["qty"] * price
+        in_pos += value
+        unreal += value - pos["avg"] * pos["qty"]
+        positions.append({
+            "key": key, "sym": pos["sym"], "chain": pos["chain"],
+            "chain_name": chain_name(pos["chain"]), "ca": pos["ca"],
+            "qty": pos["qty"], "avg": pos["avg"], "price": price,
+            "value": value, "pnl": value - pos["avg"] * pos["qty"],
+            "mult": price / pos["avg"] if pos["avg"] else 0,
+            "tp1": bool(pos.get("tp1")), "tp2": bool(pos.get("tp2")),
+            "tp3": bool(pos.get("tp3")), "tp4": bool(pos.get("tp4")),
+        })
+    positions.sort(key=lambda x: -x["value"])
+    wallets = []
+    try:
+        for name, rec in wallets_map(u).items():
+            wallets.append({"name": name, "address": rec.get("address", ""),
+                            "active": name == u.get("active_wallet")})
+    except Exception:
+        wallets = []
+    hl_addr = None
+    try:
+        hl_addr = hl_address(u)
+    except Exception:
+        hl_addr = None
+    return {
+        "mode": mode_of(u), "cash": u["cash"], "start": u["start"],
+        "equity": equity(u), "in_positions": in_pos,
+        "unrealized": unreal, "realized": u["realized"],
+        "fees": u["fees"], "amount": u["amount"],
+        "ladder": ladder_text(u["settings"]),
+        "positions": positions,
+        "watchlist": [{"sym": w.get("sym", "?"), "chain": w.get("chain", ""),
+                       "ca": w.get("ca", ""), "price": w.get("price", 0)}
+                      for w in u["watchlist"].values()],
+        "orders": len(u.get("orders") or []),
+        "journal": list(u.get("journal") or [])[:15],
+        "wallets": wallets, "hl_address": hl_addr,
+        "live_configured": live_configured(),
+        "gated": {f: gated_configured(f) for f, _ in GATED_FEATURES},
+        "perps_network": hl_network(),
+        "perps_configured": hl_configured(),
+        "bot_username": bot_username(),
+    }
+
+
+_app_feed_cache = {}
+
+
+def app_feed_payload(feed):
+    feed = feed if feed in ("trending", "new", "boosted") else "trending"
+    hit = _app_feed_cache.get(feed)
+    if hit and time.time() - hit[0] < 60:
+        return hit[1]
+    tokens = []
+    for cid, ca in fetch_scan_feed(feed)[:24]:
+        if len(tokens) >= 10:
+            break
+        try:
+            p = best_pair(ca, chain=cid)
+        except Exception:
+            p = None
+        payload = _pair_payload(p)
+        if payload and payload["liquidity"] >= 1000:
+            tokens.append(payload)
+    _app_feed_cache[feed] = (time.time(), tokens)
+    return tokens
+
+
+def _app_text(text):
+    return str(text or "").replace("`", "")
+
+
+def app_api(state, payload):
+    """Mini App JSON API. Returns (http_status, dict)."""
+    if not isinstance(payload, dict):
+        return 400, {"ok": False, "error": "bad request"}
+    action = str(payload.get("action") or "")
+    if action == "trending":
+        # Public market feed; also the outside-Telegram preview.
+        return 200, {"ok": True,
+                     "tokens": app_feed_payload(payload.get("feed"))}
+    if action == "token":
+        query = str(payload.get("query") or "").strip()[:200]
+        chain = str(payload.get("chain") or "").strip() or None
+        if not query:
+            return 400, {"ok": False, "error": "Paste a CA or ticker."}
+        if re.fullmatch(r"(0x)?[0-9a-fA-F]{64}", query):
+            return 400, {"ok": False, "error": "That looks like a "
+                         "private key — never paste keys anywhere."}
+        _ca, _hint, _q = resolve_ref(query)
+        if _q and not chain:
+            results = [_pair_payload(p)
+                       for p in ticker_results(_q, limit=6)]
+            return 200, {"ok": True, "token": None,
+                         "results": [r for r in results if r]}
+        p = best_pair(_ca or query, chain=chain or _hint)
+        if not p:
+            return 404, {"ok": False, "error": "No pair found for "
+                         "that CA/ticker on DexScreener chains."}
+        return 200, {"ok": True, "token": _pair_payload(p)}
+    tg_user = validate_init_data(str(payload.get("initData") or ""))
+    if not tg_user:
+        return 401, {"ok": False, "error": "Open the app inside "
+                     "Telegram so your book can be verified."}
+    chat_id = tg_user["id"]
+    if rate_limited(chat_id, chat_id):
+        return 429, {"ok": False, "error": "Rate limit — wait a "
+                     "few seconds and retry."}
+    with _lock:
+        u = user(state, chat_id)
+        u["_chat_id"] = chat_id
+        u["_chat_type"] = "private"
+        if tg_user.get("first_name"):
+            u["name"] = str(tg_user["first_name"])[:32]
+        _touch(u, chat_id, tg_user.get("username"))
+        try:
+            if action == "state":
+                _refresh_positions(u)
+                result = {"ok": True, "state": app_state_payload(u)}
+            elif action == "buy":
+                ca = str(payload.get("ca") or "").strip()
+                chain = str(payload.get("chain") or "").strip() or None
+                try:
+                    amt = parse_money(payload.get("usd"))
+                except (TypeError, ValueError):
+                    return 400, {"ok": False,
+                                 "error": "Amount must be a number."}
+                if not ca or not _finite(amt) or amt <= 0:
+                    return 400, {"ok": False, "error": "Pick a token "
+                                 "and an amount above $0."}
+                text, _kb = do_buy(u, ca, amt, chain=chain)
+                result = {"ok": True, "message": _app_text(text),
+                          "need_confirm": bool(
+                              u.get("pending_live_trade")),
+                          "state": app_state_payload(u)}
+            elif action == "sell":
+                ca = str(payload.get("ca") or "").strip()
+                try:
+                    pct = float(payload.get("pct") or 100)
+                except (TypeError, ValueError):
+                    return 400, {"ok": False,
+                                 "error": "Sell % must be a number."}
+                if not ca or not _finite(pct) or not (0 < pct <= 100):
+                    return 400, {"ok": False, "error": "Sell percent "
+                                 "must be between 0 and 100."}
+                text, _kb = do_sell_cmd(u, ca, pct)
+                result = {"ok": True, "message": _app_text(text),
+                          "need_confirm": bool(
+                              u.get("pending_live_trade")),
+                          "state": app_state_payload(u)}
+            elif action == "confirm_trade":
+                if not u.get("pending_live_trade"):
+                    return 400, {"ok": False, "error": "No pending "
+                                 "live trade. Start again."}
+                text, _kb = live_trade_execute(u, chat_id)
+                u["pending_input"] = ""
+                result = {"ok": True, "message": _app_text(text),
+                          "state": app_state_payload(u)}
+            elif action == "cancel_pending":
+                u.pop("pending_live_trade", None)
+                if u.get("pending_input") == "live_trade":
+                    u["pending_input"] = ""
+                result = {"ok": True, "message": "Cancelled — "
+                          "nothing sent.", "state": app_state_payload(u)}
+            elif action == "mode":
+                target = str(payload.get("target") or "").lower()
+                if target == "demo":
+                    text, _kb = mode_switch(u, "demo")
+                    result = {"ok": True, "message": _app_text(text),
+                              "state": app_state_payload(u)}
+                elif target == "live":
+                    if payload.get("confirm") is not True:
+                        return 400, {"ok": False, "error": "Live "
+                                     "mode needs the ✅ Confirm step."}
+                    u["mode"] = "live"
+                    u["mode_confirm_pending"] = False
+                    msg = ("🔴 LIVE MODE is ON. Real funds on "
+                           "confirmed trades.")
+                    if not u.get("wallet"):
+                        msg += (" No wallet yet — generate one in the "
+                                "bot (Wallets → Generate wallet), then "
+                                "fund it with SOL.")
+                    result = {"ok": True, "message": msg,
+                              "state": app_state_payload(u)}
+                else:
+                    return 400, {"ok": False,
+                                 "error": "Mode must be demo or live."}
+            elif action == "addbalance":
+                if mode_of(u) == "live":
+                    return 400, {"ok": False, "error": "Demo balance "
+                                 "only changes in demo mode."}
+                try:
+                    amt = parse_money(payload.get("usd"))
+                except (TypeError, ValueError):
+                    return 400, {"ok": False,
+                                 "error": "Amount must be a number."}
+                msg = add_balance(u, amt)
+                if msg is None:
+                    return 400, {"ok": False, "error": "Amount must "
+                                 "be over $0 and at most $1,000,000."}
+                result = {"ok": True, "message": _app_text(msg),
+                          "state": app_state_payload(u)}
+            elif action == "setamount":
+                try:
+                    amt = parse_money(payload.get("usd"))
+                except (TypeError, ValueError):
+                    return 400, {"ok": False,
+                                 "error": "Amount must be a number."}
+                if not _finite(amt) or not (0 < amt <= 1_000_000):
+                    return 400, {"ok": False, "error": "Amount out "
+                                 "of range."}
+                u["amount"] = amt
+                result = {"ok": True,
+                          "message": f"🎯 Amount per trade: ${amt:,.2f}",
+                          "state": app_state_payload(u)}
+            else:
+                return 400, {"ok": False, "error": "Unknown action."}
+        finally:
+            save_state(state)
+    return 200, result
+
+
+def set_menu_button():
+    """Telegram chat menu button -> Mini App (Bot API, no BotFather
+    step needed; owner can still override in BotFather)."""
+    try:
+        http_json(f"{API}/setChatMenuButton", {
+            "menu_button": {"type": "web_app", "text": "BX App",
+                            "web_app": {"url": miniapp_url()}}},
+            attempts=2)
+        print("menu button ->", miniapp_url(), flush=True)
+        return True
+    except Exception as e:
+        print("setChatMenuButton deferred:", e, flush=True)
+        return False
+
+
 def run_webhook(state):
     """Free-host mode (Render web service): Telegram POSTs updates to
     /telegram, which wakes a spun-down free instance. GET / is health.
@@ -7873,6 +8242,7 @@ def run_webhook(state):
             except Exception:
                 pass
             print("setWebhook failed:", e, body, flush=True)
+    set_menu_button()
     threading.Thread(target=auto_sell_loop, args=(state,), daemon=True).start()
     threading.Thread(target=notify_key_fingerprint, args=(state,),
                      daemon=True).start()
@@ -7888,16 +8258,30 @@ def run_webhook(state):
         threading.Thread(target=_ping, daemon=True).start()
 
     class Handler(BaseHTTPRequestHandler):
-        def _reply(self, code, body=b"ok", ctype="text/plain"):
+        def _reply(self, code, body=b"ok", ctype="text/plain",
+                   extra=None):
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
+            for _k, _v in (extra or {}).items():
+                self.send_header(_k, _v)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
         def do_GET(self):
+            if self.path.split("?")[0] in ("/app", "/app/"):
+                return self._reply(
+                    200, miniapp_html().encode(),
+                    "text/html; charset=utf-8",
+                    {"Cache-Control": "no-cache",
+                     "Content-Security-Policy":
+                     "default-src 'self' https://telegram.org; "
+                     "script-src 'self' 'unsafe-inline' "
+                     "https://telegram.org; "
+                     "style-src 'self' 'unsafe-inline'; "
+                     "img-src https: data:; connect-src 'self'"})
             if self.path.split("?")[0] == "/import":
                 return self._reply(200, IMPORT_PAGE.encode(),
                                    "text/html; charset=utf-8")
@@ -7910,11 +8294,29 @@ def run_webhook(state):
                     + f" fees:{1 if fees_configured() else 0}"
                     + f" perps={hl_network()}:"
                     + ("1" if hl_configured() else "0")
+                    + " app:1"
                     + f" uptime={int(time.time()) - BOT_STARTED}s"
                     ).encode()
             self._reply(200, body)
 
         def do_POST(self):
+            if self.path.split("?")[0] == "/api/app":
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    if n < 0 or n > 65536:
+                        return self._reply(413, b'{"ok":false}',
+                                           "application/json")
+                    payload = json.loads(self.rfile.read(n) or b"{}")
+                    status, result = app_api(state, payload)
+                except Exception as e:
+                    print("miniapp api error:", type(e).__name__,
+                          flush=True)
+                    status, result = 500, {"ok": False,
+                                           "error": "Server hiccup — "
+                                                    "retry."}
+                return self._reply(status, json.dumps(result).encode(),
+                                   "application/json",
+                                   {"Cache-Control": "no-store"})
             if self.path.split("?")[0] == "/import":
                 try:
                     n = int(self.headers.get("Content-Length") or 0)
@@ -8015,6 +8417,7 @@ def main():
     if os.environ.get("BX_MODE") == "webhook" or os.environ.get("PORT"):
         run_webhook(state)
         return
+    set_menu_button()
     threading.Thread(target=auto_sell_loop, args=(state,), daemon=True).start()
     offset = 0
     while True:
@@ -9353,7 +9756,9 @@ def selftest():
         print(("PASS " if cond else "FAIL ") + name)
 
     t, k = handle(state, chat, "/start")
-    check("/start help lists chains", "Arbitrum" in t and k == MAIN_KB)
+    check("/start help lists chains + Mini App button",
+          "Arbitrum" in t and "/app" in t
+          and k["inline_keyboard"][0][0]["web_app"]["url"].endswith("/app"))
     t, k = handle(state, chat, "/chains")
     check("/chains fees per chain",
           all(n in t for n in ("Solana", "Ethereum", "Base", "BSC", "Arbitrum", "TON")))
@@ -10147,7 +10552,7 @@ def selftest():
     _u6 = _st6[str(_chat6)]
     t, k = handle(_st6, _chat6, "/hub")
     _hub_btns = [b["callback_data"] for row in k["inline_keyboard"]
-                 for b in row]
+                 for b in row if "callback_data" in b]
     check("unified hub: 5 sections + mode, deduped feature map",
           all(f"hubsec:{sec}" in _hub_btns for sec in HUB_SECTIONS)
           and "m:mode" in _hub_btns and "DEMO (paper)" in t
@@ -10441,7 +10846,7 @@ def selftest():
     _live_u = {"mode": "live"}
     _live_btns = [b["callback_data"]
                   for row in main_kb(_live_u)["inline_keyboard"]
-                  for b in row]
+                  for b in row if "callback_data" in b]
     check("live main menu hides demo-only buttons",
           "hub:wallets" in _live_btns
           and not (set(_live_btns) & DEMO_ONLY_CALLBACKS)
@@ -10449,7 +10854,8 @@ def selftest():
           and "m:balance" not in _live_btns)
     _filtered = filter_keyboard(_live_u, MAIN_KB)
     _f_btns = [b["callback_data"]
-               for row in _filtered["inline_keyboard"] for b in row]
+               for row in _filtered["inline_keyboard"] for b in row
+               if "callback_data" in b]
     check("live keyboard filter strips demo-only, keeps shared",
           "hub:wallets" in _f_btns and "m:watchlist" in _f_btns
           and not (set(_f_btns) & DEMO_ONLY_CALLBACKS))
@@ -11304,6 +11710,87 @@ def selftest():
     check("keyfp notice dedupes when already sent",
           notify_key_fingerprint(_kfst) is False)
 
+
+
+    # Mini App: initData auth, state payload, demo buy/sell via API
+    import hashlib as _hl2
+    def _init_data(uid, token="test-token", age=0):
+        fields = {"auth_date": str(int(time.time()) - age),
+                  "query_id": "AAtest",
+                  "user": json.dumps({"id": uid,
+                                      "first_name": "Tester"})}
+        check_str = "\n".join(f"{k}={fields[k]}" for k in sorted(fields))
+        secret = hmac.new(b"WebAppData", token.encode(),
+                          _hl2.sha256).digest()
+        fields["hash"] = hmac.new(secret, check_str.encode(),
+                                  _hl2.sha256).hexdigest()
+        return urllib.parse.urlencode(fields)
+    _good = _init_data(777001)
+    check("miniapp initData valid hash accepted",
+          validate_init_data(_good, token="test-token")["id"] == 777001)
+    check("miniapp initData tampered hash rejected",
+          validate_init_data(_good[:-4] + "0000",
+                             token="test-token") is None)
+    check("miniapp initData wrong token rejected",
+          validate_init_data(_good, token="other") is None)
+    check("miniapp initData expired rejected",
+          validate_init_data(_init_data(777001, age=90000),
+                             token="test-token") is None)
+    _saved_token = globals()["TOKEN"]
+    globals()["TOKEN"] = "test-token"
+    try:
+        _ast = {}
+        _code, _res = app_api(_ast, {"action": "state",
+                                     "initData": _good})
+        check("miniapp state loads same book",
+              _code == 200 and _res["state"]["mode"] == "demo"
+              and _res["state"]["cash"] == 100)
+        _code, _res = app_api(_ast, {"action": "state",
+                                     "initData": "bogus"})
+        check("miniapp state without auth refused", _code == 401)
+        _code, _res = app_api(_ast, {"action": "buy",
+                                     "initData": _good, "ca": SOL,
+                                     "chain": "solana", "usd": 10})
+        check("miniapp demo buy fills + position in state",
+              _code == 200 and "bought $10" in _res["message"]
+              and len(_res["state"]["positions"]) == 1
+              and not _res["need_confirm"])
+        _code, _res = app_api(_ast, {"action": "sell",
+                                     "initData": _good, "ca": SOL,
+                                     "pct": 100})
+        check("miniapp demo sell closes position",
+              _code == 200 and "sold 100%" in _res["message"]
+              and not _res["state"]["positions"])
+        _code, _res = app_api(_ast, {"action": "mode",
+                                     "initData": _good,
+                                     "target": "live"})
+        check("miniapp live switch needs confirm step", _code == 400)
+        _code, _res = app_api(_ast, {"action": "mode",
+                                     "initData": _good,
+                                     "target": "live", "confirm": True})
+        check("miniapp live switch confirmed",
+              _code == 200 and _res["state"]["mode"] == "live")
+        _code, _res = app_api(_ast, {"action": "mode",
+                                     "initData": _good,
+                                     "target": "demo"})
+        check("miniapp back to demo instant",
+              _code == 200 and _res["state"]["mode"] == "demo")
+        _payload = json.dumps(app_state_payload(user(_ast, 777001)))
+        check("miniapp state payload carries no secret material",
+              "seed" not in _payload and "cipher" not in _payload
+              and "private" not in _payload)
+        check("miniapp html loads + username injected",
+              "BX Trader" in miniapp_html()
+              and "__BOT_USERNAME__" not in miniapp_html())
+        t, k = handle(state, chat, "/app")
+        check("/app command gives Mini App button",
+              "Mini App" in t
+              and k["inline_keyboard"][0][0]["web_app"]["url"]
+              .endswith("/app"))
+        check("app in command list",
+              any(c["command"] == "app" for c in COMMANDS))
+    finally:
+        globals()["TOKEN"] = _saved_token
 
     failed = [n for n, ok in checks if not ok]
     print(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed")

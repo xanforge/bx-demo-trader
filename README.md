@@ -1,10 +1,25 @@
 # BX Trader — multi-chain trading bot
 
-**Live bot:** https://t.me/bxdemotrader_bot · **Web:** https://bx-demo-trader.vercel.app
+**Live bot:** https://t.me/bxdemotrader_bot · **Mini App:** https://bx-trader.onrender.com/app (open inside Telegram: bot menu button “BX App”, 📱 button in menus, or `/app`) · **Web demo:** https://bx-demo-trader.vercel.app
 
 Trojan/Maestro-style multi-chain trading bot with two modes: **🟢 Demo** (default, paper trading) and **🔴 Live** (✅ Confirm LIVE button + generated/imported encrypted wallet + ✅ Confirm button per trade; never paste keys/seed phrases in chat — import uses a one-time secure HTTPS page, export is ephemeral auto-delete). **Live is configured**: Solana spot via Jupiter, Hyperliquid perps **mainnet** (capped $100 notional / 5x isolated), withdraw, bridge, multi-wallet, live limit/DCA/copy/sniper/anti-rug — all env-gated, capped and button-confirmed, with no fake fills. Demo trades are clearly labelled paper. Prices/intel from DexScreener, rug data from RugCheck/GoPlus. Health: https://bx-trader.onrender.com/health
 
-## Web app — how to use
+## Telegram Mini App
+`miniapp.html` + `/api/app` on the same Render service (`GET /app`).
+Auth is Telegram WebApp `initData` HMAC validation against the bot token;
+the app shares the exact per-chat book with the bot (private chat id = user
+id): portfolio, trade (CA/link/ticker), positions with sell %, trending/new/
+boosted feeds, watchlist, journal, demo balance top-up, demo/live switch.
+Demo trades use the same paper engine; live trades use the same Jupiter
+quote → dry-run simulate → ✅ Confirm (in-app) → broadcast path, capped and
+gated exactly as in chat. The API returns public wallet addresses only —
+never keys/seeds — and refuses key-shaped input. Outside Telegram the page
+is a public trending preview only (no book, no trading). The bot sets its
+chat menu button to the Mini App via `setChatMenuButton` on startup (no
+BotFather step needed; BotFather `/setmenubutton` can override). Env:
+`BX_MINIAPP_URL` overrides the app URL (default `PUBLIC_URL` + `/app`).
+
+## Web demo — how to use
 1. Set demo balance ($5 / $50 / $100 / $1,000 / custom).
 2. Paste a contract address (CA), search a name, or tap a trending token.
 3. Read the rug panel: liquidity, age, top-10 holders, mint/freeze authority,
