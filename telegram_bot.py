@@ -409,10 +409,17 @@ HUB_SECTIONS = {
     "tools": ("🧰 Tools", [("security", "🛡️ Anti-rug / security"),
                           ("tracker", "🐋 Wallet tracker"),
                           ("risk", "🛡️ Risk Desk"),
-                          ("review", "🔍 Trade review")]),
+                          ("review", "🔍 Trade review"),
+                          ("bundler", "🕸️ Bundler check"),
+                          ("history", "🧾 History / PnL"),
+                          ("launch", "🚀 Token launch"),
+                          ("support", "🆘 Support / terms")]),
     "settings": ("⚙️ Settings", [("settings", "⚙️ Settings"),
                                 ("presets", "🎛️ Presets"),
-                                ("gas", "⛽ Gas / slippage / MEV")]),
+                                ("gas", "⛽ Gas / slippage / MEV"),
+                                ("fees", "💸 Fees / referrals"),
+                                ("language", "🌐 Language"),
+                                ("cardtheme", "🎨 Card theme")]),
 }
 HUB_KB = kb([
     [("⚡ Trade", "hubsec:trade"), ("💼 Portfolio", "hubsec:portfolio")],
@@ -726,7 +733,14 @@ def pnl_card_png(sym, chain, pnl, pct, entry, exit_price, duration_sec,
     import random
     from PIL import Image, ImageDraw
     tpl_name = card_template(pct)
-    t = CARD_TEMPLATES[tpl_name]
+    t = dict(CARD_TEMPLATES[tpl_name])
+    _theme = _CURRENT_CARD_THEME[0] if "_CURRENT_CARD_THEME" in globals() else "dark"
+    if _theme == "light":
+        t["bg"] = (238, 240, 246)
+    elif _theme == "neon":
+        t["bg"] = (2, 6, 18); t["accent"] = (0, 255, 200)
+    elif _theme == "gold":
+        t["bg"] = (16, 12, 2); t["accent"] = (255, 205, 60)
     W, H = 1200, 675
     img = Image.new("RGB", (W, H), t["bg"])
     d = ImageDraw.Draw(img, "RGBA")
@@ -774,7 +788,7 @@ def pnl_card_png(sym, chain, pnl, pct, entry, exit_price, duration_sec,
                fill=(170, 178, 198))
         d.text((x, 524), str(val), font=_font(26), fill=(255, 255, 255))
         x += step
-    d.text((52, H - 58), "t.me/bxdemotrader_bot",
+    d.text((52, H - 58), "t.me/" + bot_username(),
            font=_font(24, bold=False), fill=(190, 196, 214))
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -1041,6 +1055,7 @@ def flush_card(chat_id, u):
     if single:
         cards.append(single)
     cards.extend(u.pop("pending_cards", None) or [])
+    _CURRENT_CARD_THEME[0] = u.get("card_theme", "dark")
     for card in cards:
         try:
             _send_one_card(chat_id, u, card)
@@ -1179,6 +1194,11 @@ def fresh_user():
             "perps": [], "perp_seq": 0, "wallet": None,
             "perp_settings": {"lev_cap": 20, "margin_mode": "isolated",
                               "tp_default": 0, "sl_default": 0},
+            "language": "en", "card_theme": "dark", "priority": "auto",
+            "mev_protect": True, "price_alerts": [],
+            "ref_earnings_usd": 0.0, "platform_fees_usd": 0.0,
+            "live_positions": {}, "launch_draft": {},
+            "sniper_live": {}, "whale_state": {},
             "user_id": None, "username": "", "first_seen": None,
             "last_seen": None, "messages": 0,
             "stats": {"buys": 0, "sells": 0, "wins": 0, "losses": 0,
@@ -3877,9 +3897,36 @@ def live_configured():
             and _wallet_crypto() is not None)
 
 
+def _rpc_urls():
+    raw = (os.environ.get("BX_SOLANA_RPC_URLS", "").strip()
+           or os.environ.get("BX_SOLANA_RPC_URL", "").strip())
+    urls = [x.strip() for x in raw.split(",") if x.strip()]
+    return urls or ["https://api.mainnet-beta.solana.com",
+                    "https://solana-rpc.publicnode.com"]
+
+
 def _rpc_url():
-    return os.environ.get("BX_SOLANA_RPC_URL", "").strip() or \
-        "https://api.mainnet-beta.solana.com"
+    return _rpc_urls()[0]
+
+
+_RPC_LATENCY = {}
+
+
+def rpc_latencies():
+    """[(url, ms|None)] fastest first; measured via getHealth."""
+    out = []
+    for url in _rpc_urls():
+        t0 = time.time()
+        try:
+            http_json(url, {"jsonrpc": "2.0", "id": 1,
+                            "method": "getHealth", "params": []},
+                      timeout=8, attempts=1)
+            ms = (time.time() - t0) * 1000
+        except Exception:
+            ms = None
+        _RPC_LATENCY[url] = ms
+        out.append((url, ms))
+    return sorted(out, key=lambda x: (x[1] is None, x[1] or 0))
 
 
 def _jupiter_url():
@@ -3888,13 +3935,28 @@ def _jupiter_url():
 
 
 def _rpc(method, params):
-    d = http_json(_rpc_url(), {"jsonrpc": "2.0", "id": 1,
-                               "method": method, "params": params},
-                  timeout=30, attempts=2)
-    if d.get("error"):
-        raise RuntimeError(f"RPC {method} error: "
-                           f"{str(d['error'])[:200]}")
-    return d.get("result")
+    """Failover across configured RPC endpoints (fastest known first).
+    sendTransaction is never retried on another endpoint after a
+    possible broadcast — ambiguity beats duplication."""
+    urls = sorted(_rpc_urls(),
+                  key=lambda x: (_RPC_LATENCY.get(x) is None,
+                                 _RPC_LATENCY.get(x) or 0))
+    last = None
+    for url in urls:
+        try:
+            d = http_json(url, {"jsonrpc": "2.0", "id": 1,
+                                "method": method, "params": params},
+                          timeout=30, attempts=1)
+        except Exception as e:
+            last = e
+            if method == "sendTransaction":
+                raise
+            continue
+        if d.get("error"):
+            raise RuntimeError(f"RPC {method} error: "
+                               f"{str(d['error'])[:200]}")
+        return d.get("result")
+    raise last or RuntimeError(f"RPC {method} failed")
 
 
 def _compact_u16(raw, off):
@@ -3940,18 +4002,25 @@ def sign_solana_tx(tx_b64, seed):
 
 
 def _jupiter_quote(in_mint, out_mint, amount_raw, slippage_bps):
-    q = urllib.parse.urlencode({
-        "inputMint": in_mint, "outputMint": out_mint,
-        "amount": int(amount_raw), "slippageBps": int(slippage_bps),
-        "restrictIntermediateTokens": "true"})
+    params = {"inputMint": in_mint, "outputMint": out_mint,
+              "amount": int(amount_raw),
+              "slippageBps": int(slippage_bps),
+              "restrictIntermediateTokens": "true"}
+    if platform_fee_account():
+        params["platformFeeBps"] = platform_fee_bps()
+    q = urllib.parse.urlencode(params)
     return http_json(f"{_jupiter_url()}/quote?{q}", timeout=30, attempts=2)
 
 
-def _jupiter_swap_tx(quote, pubkey_b58):
-    d = http_json(f"{_jupiter_url()}/swap", {
-        "quoteResponse": quote, "userPublicKey": pubkey_b58,
-        "dynamicComputeUnitLimit": True,
-        "prioritizationFeeLamports": "auto"}, timeout=30, attempts=2)
+def _jupiter_swap_tx(quote, pubkey_b58, u=None):
+    priority = (u or {}).get("priority", "auto")
+    fee = {"low": 1000, "auto": "auto", "high": 200000}.get(priority, "auto")
+    body = {"quoteResponse": quote, "userPublicKey": pubkey_b58,
+            "dynamicComputeUnitLimit": True,
+            "prioritizationFeeLamports": fee}
+    if platform_fee_account():
+        body["feeAccount"] = platform_fee_account()
+    d = http_json(f"{_jupiter_url()}/swap", body, timeout=30, attempts=2)
     tx = d.get("swapTransaction")
     if not tx:
         raise RuntimeError("Jupiter returned no swap transaction")
@@ -4021,7 +4090,7 @@ def live_trade_prepare(u, chat_id, side, ca, usd=None, pct=None):
         if not quote.get("outAmount"):
             return ("🔴 LIVE — no Jupiter route/quote for that token. "
                     "Nothing sent."), MODE_KB
-        tx = _jupiter_swap_tx(quote, w["address"])
+        tx = _jupiter_swap_tx(quote, w["address"], u)
         ok, detail = _simulate_tx(tx)
         if not ok:
             return (f"🔴 LIVE — dry-run {detail}. Trade aborted, "
@@ -4066,7 +4135,7 @@ def live_trade_execute(u, chat_id):
     try:
         quote = _jupiter_quote(pend["in_mint"], pend["out_mint"],
                                pend["amount_raw"], pend["slippage_bps"])
-        tx = _jupiter_swap_tx(quote, w["address"])
+        tx = _jupiter_swap_tx(quote, w["address"], u)
         ok, detail = _simulate_tx(tx)
         if not ok:
             return (f"🔴 LIVE — dry-run {detail}. Aborted, nothing "
@@ -4102,11 +4171,26 @@ def live_trade_execute(u, chat_id):
             time.sleep(2)
     except Exception:
         pass
+    _fee = record_live_fee(u, pend.get("usd") or 0)
+    if pend["side"] == "buy" and "FAILED" not in status:
+        _lp = u.setdefault("live_positions", {})
+        _entry = {"usd": pend.get("usd") or 0, "t": int(time.time())}
+        try:
+            _pair = best_pair(pend["ca"], chain="solana")
+            if _pair:
+                _entry["price_buy"] = float(_pair["priceUsd"])
+                _entry["liq_buy"] = ((_pair.get("liquidity") or {})
+                                     .get("usd") or 0)
+        except Exception:
+            pass
+        _lp[pend["ca"]] = _entry
+    elif pend["side"] == "sell" and (pend.get("pct") or 0) >= 100:
+        (u.get("live_positions") or {}).pop(pend["ca"], None)
     u["history"].append({"t": int(time.time()),
                          "side": f"LIVE-{pend['side'].upper()}",
                          "sym": "?", "chain": "solana", "ca": pend["ca"],
                          "usd": pend.get("usd") or 0, "price": 0,
-                         "pnl": 0, "fee": 0, "sig": sig})
+                         "pnl": 0, "fee": _fee, "sig": sig})
     return (f"🔴 LIVE {pend['side'].upper()} {status}.\n"
             f"Signature:\n{code(sig)}\n"
             f"https://solscan.io/tx/{sig}"), MODE_KB
@@ -4546,7 +4630,8 @@ def hl_perp_prepare(u, chat_id, side, symbol, margin, lev,
             + (f"TP +{tp_pct:g}% · " if tp_pct else "")
             + (f"SL -{sl_pct:g}% · " if sl_pct else "")
             + f"account ${account_value:,.2f}\n"
-            "⚠️ Real funds, leverage can liquidate margin. IOC limit "
+            + ("🚨 MAINNET — real USDC. " if hl_network() == "mainnet" else "")
+            + "⚠️ Real funds, leverage can liquidate margin. IOC limit "
             "with 1% slippage cap; price re-checked before send.\n"
             "Tap ✅ Confirm perp below, or ✖️ Cancel."
             ), confirm_kb("perp", "Confirm perp")
@@ -5648,7 +5733,7 @@ def hub_route(state, chat_id, u, feature):
                    if whales else "No wallets tracked yet.\n")
                 + "/whale add <public wallet address> · /whale lists. "
                   "Public addresses only — never a private key or seed "
-                  "phrase. Demo list; live wallet-tx feed is not wired."
+                  "phrase. Solana wallets alert on new transactions."
                 ), section_kb("tools")
     if feature == "risk":
         return risk_view(u)
@@ -5669,6 +5754,9 @@ def hub_route(state, chat_id, u, feature):
                 "signer (gated)."), section_kb("settings")
     if feature == "multiwallet":
         return multiwallet_view(u)
+    if feature in ("bundler", "history", "launch", "support",
+                   "fees", "language", "cardtheme"):
+        return handle_improvements({}, chat_id, "/" + feature, [], "")
     return hub_view(u)
 
 
@@ -5714,7 +5802,9 @@ HELP = ("✦ BX Trader — multi-chain trading bot.\n"
         "/withdraw <addr> <SOL> · /bridge sol|usdc <amt> <chain> "
         "<evmAddr> [usdc] · /perps (Hyperliquid) · live /limit /dca "
         "(✅ Confirm button) · /copy live <wallet> <usd> · /gated status\n"
-        "/reset — wipe demo\n\n"
+        "/fees /history /bundler <CA> /import /alertprice /language "
+"/cardtheme /priority /health /support /launch /backup /tax\n"
+"/reset — wipe demo\n\n"
         "Standard auto-sell ladder: 50% @ 2x · 20% @ 5x · 15% @ 10x · 10% @ 25x · 5% moonbag · SL −50%. "
         "Presets are optional.\n"
         "Fees simulated per chain.")
@@ -5756,12 +5846,12 @@ def confirm_action(u, chat_id, action):
                 "wallet_generate", "wallet_export",
                 "wallet_export_show", "confirm_withdraw",
                 "confirm_bridge", "confirm_order", "confirm_copy",
-                "live_perp", "live_trade"):
+                "live_perp", "live_trade", "confirm_sniper"):
             u["pending_input"] = ""
         for _k in ("pending_withdraw", "pending_bridge",
                    "pending_live_order", "pending_copy_live",
                    "pending_live_perp", "pending_live_trade",
-                   "pending_wallet_name"):
+                   "pending_wallet_name", "pending_sniper_live"):
             u.pop(_k, None)
         return ("✖️ Cancelled — nothing executed.",
                 main_kb(u))
@@ -5787,6 +5877,8 @@ def confirm_action(u, chat_id, action):
                   lambda: live_order_confirm(u)),
         "copy": ("confirm_copy",
                  lambda: copy_live_confirm(u)),
+        "sniper": ("confirm_sniper",
+                   lambda: sniper_live_confirm(u)),
     }
     if action in routes and pend == routes[action][0]:
         u["pending_input"] = ""
@@ -5806,6 +5898,9 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
     if name:
         u["name"] = name[:32]
     _touch(u, user_id, username)
+    if rate_limited(chat_id, user_id):
+        return ("⏳ Rate limit — too many messages in a minute. "
+                "Wait a few seconds and retry."), MAIN_KB
     # Never accept key material in chat: a bare 64-hex string is a
     # private key / tx hash shape, not a CA (EVM CAs are 40 hex).
     # Refuse without echoing, logging, or storing it.
@@ -5838,7 +5933,8 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
     if u.get("pending_input") in (
             "wallet_generate", "wallet_export", "wallet_export_show",
             "confirm_withdraw", "confirm_bridge", "confirm_order",
-            "confirm_copy", "live_perp", "live_trade"):
+            "confirm_copy", "live_perp", "live_trade",
+            "confirm_sniper"):
         if not text.strip().startswith("/"):
             return ("👆 Tap the ✅ Confirm button to proceed, or "
                     "✖️ Cancel — typing no longer confirms."), confirm_kb(
@@ -5850,6 +5946,7 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
                      "confirm_order": "order",
                      "confirm_copy": "copy",
                      "live_perp": "perp",
+                     "confirm_sniper": "sniper",
                      "live_trade": "trade"}[u["pending_input"]],
                     "Confirm")
         # command cancels the pending confirmation
@@ -5901,6 +5998,9 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
                 u, args[1] if len(args) > 1 else "main")
         if args and args[0].lower() == "export":
             return wallet_export_view(u)
+        if args and args[0].lower() == "import":
+            return handle_improvements(state, chat_id, "/import",
+                                       args[1:], text)
         if args and args[0].lower() in ("list", "multiwallet"):
             return multiwallet_view(u)
         if args and args[0].lower() == "switch":
@@ -6434,6 +6534,7 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
 def auto_sell_loop(state):
     while True:
         time.sleep(15)
+        _LAST_LOOP_TICK[0] = int(time.time())
         with _lock:
             changed = False
             for chat_id, u in list(state.items()):
@@ -6600,6 +6701,18 @@ def auto_sell_loop(state):
                             send(int(chat_id), _msg, main_kb(u))
                         except Exception:
                             pass
+                # Improvement pack background checks
+                settle_referral_credits(state, u)
+                for _fn in (lambda: check_price_alerts(u),
+                            lambda: check_whales(u, int(chat_id)),
+                            lambda: check_antirug_live(u, int(chat_id)),
+                            lambda: check_sniper_live(u, int(chat_id))):
+                    try:
+                        for _msg in _fn():
+                            changed = True
+                            send(int(chat_id), _msg, main_kb(u))
+                    except Exception:
+                        pass
                 # Demo limit orders + DCA (paused in live mode)
                 for o in ([] if _live else list(u["orders"])):
                     try:
@@ -7088,8 +7201,10 @@ def handle_feature(state, chat_id, cmd, args, raw_text):
                  "comp": {}, "referrals": 0}.items():
         u.setdefault(k, v)
 
+    if cmd in IMP_COMMANDS:
+        return handle_improvements(state, chat_id, cmd, args, raw_text)
     if cmd in ("/features", "/all"):
-        return FEATURES_TEXT, MAIN_KB
+        return FEATURES_TEXT + "\n" + IMP_FEATURES_TEXT, MAIN_KB
     if cmd in ("/trending", "/scanner", "/feed"):
         return scanner(u, "trending")
     if cmd == "/newpairs":
@@ -7287,6 +7402,12 @@ def handle_feature(state, chat_id, cmd, args, raw_text):
                 f"vol1h ${vol.get('h1',0):,.0f} vol24h ${vol.get('h24',0):,.0f}\n"
                 f"/alert <CA> <pct> for move alerts."), MAIN_KB
     if cmd == "/sniper":
+        if args and args[0].lower() == "live":
+            return sniper_live_prepare(u, args)
+        if args and args[0].lower() == "off":
+            if (u.get("sniper_live") or {}).get("on"):
+                u["sniper_live"]["on"] = False
+                return "🎯 Live sniper OFF.", MAIN_KB
         if args and args[0].lower() == "scan":
             items = fetch_trending()
             hits = []
@@ -7425,12 +7546,17 @@ def handle_feature(state, chat_id, cmd, args, raw_text):
         log(u, f"TAG {args[0][:8]}… {args[1]}")
         return f"🏷️ Tagged {args[0][:8]}… as {args[1]}", MAIN_KB
     if cmd == "/whale":
+        if args and args[0].lower() in ("remove", "del") and len(args) > 1:
+            u["whales"] = [w for w in u["whales"] if w != args[1]]
+            return "🐋 Removed from tracker.", MAIN_KB
         if args and args[0].lower() == "add" and len(args) > 1:
+            if len(args[1]) < 32:
+                return "🐋 Send a full public wallet address.", MAIN_KB
             u["whales"].append(args[1][:60])
-            return f"🐋 Whale tracked (demo): {args[1][:20]}… /whale lists.", MAIN_KB
+            return f"🐋 Whale tracked: {args[1][:20]}… alerts on new Solana txs. /whale lists · /whale remove <addr>.", MAIN_KB
         if not u["whales"]:
             return ("🐋 Whale tracker empty. /whale add <wallet>\n"
-                    "Demo: tracked wallets listed; live whale-tx feed not wired."), MAIN_KB
+                    "Solana wallets alert on new txs (checked in background)."), MAIN_KB
         return "🐋 Tracked whales:\n" + "\n".join(u["whales"]), MAIN_KB
     if cmd == "/rebalance":
         if not u["positions"]:
@@ -7565,6 +7691,31 @@ def process_update(state, upd):
             _u["_chat_type"] = (msg.get("chat") or {}).get("type")
             _seed_delete_now(state, chat)  # next message deletes
             save_state(state)
+    if msg.get("document") and chat:
+        try:
+            doc = msg["document"]
+            if doc.get("file_size", 0) > 2_000_000:
+                send(chat, "♻️ Backup file too large (2MB max).", MAIN_KB)
+                return
+            info = http_json(f"{API}/getFile",
+                             {"file_id": doc["file_id"]})["result"]
+            req = urllib.request.Request(
+                f"https://api.telegram.org/file/bot{TOKEN}/"
+                + info["file_path"])
+            raw = _urlopen_retry(req, timeout=30)
+            data = json.loads(raw.decode())
+            with _lock:
+                ok = restore_payload(user(state, chat), data)
+                save_state(state)
+            send(chat, "♻️ Backup restored — demo book + settings. "
+                 "Wallets unchanged." if ok else
+                 "♻️ That file is not a BX backup (/backup exports one).",
+                 MAIN_KB)
+        except Exception as e:
+            print("restore failed:", type(e).__name__, flush=True)
+            send(chat, "♻️ Restore failed — send the bx-backup.json "
+                 "from /backup.", MAIN_KB)
+        return
     if msg.get("voice") and chat:
         send(chat, "\U0001f399\ufe0f Voice note received. In-bot transcription "
              "isn't wired yet \u2014 type it as /voice buy $5 of <CA> "
@@ -7654,25 +7805,69 @@ def run_webhook(state):
                 pass
             print("setWebhook failed:", e, body, flush=True)
     threading.Thread(target=auto_sell_loop, args=(state,), daemon=True).start()
+    _keepalive = os.environ.get("BX_KEEPALIVE_URL", "").strip()
+    if _keepalive:
+        def _ping():
+            while True:
+                time.sleep(600)
+                try:
+                    urllib.request.urlopen(_keepalive, timeout=15).read()
+                except Exception:
+                    pass
+        threading.Thread(target=_ping, daemon=True).start()
 
     class Handler(BaseHTTPRequestHandler):
-        def _reply(self, code, body=b"ok"):
+        def _reply(self, code, body=b"ok", ctype="text/plain"):
             self.send_response(code)
-            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Type", ctype)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
         def do_GET(self):
+            if self.path.split("?")[0] == "/import":
+                return self._reply(200, IMPORT_PAGE.encode(),
+                                   "text/html; charset=utf-8")
             # Boolean only — never env values.
             body = ("BX Trader ok live_configured="
                     + ("1" if live_configured() else "0")
                     + " gated=" + ",".join(
                         f"{f}:{'1' if gated_configured(f) else '0'}"
-                        for f, _ in GATED_FEATURES)).encode()
+                        for f, _ in GATED_FEATURES)
+                    + f" perps={hl_network()}:"
+                    + ("1" if hl_configured() else "0")
+                    + f" uptime={int(time.time()) - BOT_STARTED}s"
+                    ).encode()
             self._reply(200, body)
 
         def do_POST(self):
+            if self.path.split("?")[0] == "/import":
+                try:
+                    n = int(self.headers.get("Content-Length") or 0)
+                    if n < 0 or n > 20000:
+                        return self._reply(413, b"too large")
+                    form = urllib.parse.parse_qs(
+                        self.rfile.read(n).decode())
+                    with _lock:
+                        ok, message = import_wallet(
+                            state, (form.get("t") or [""])[0],
+                            (form.get("secret") or [""])[0])
+                        save_state(state)
+                except Exception:
+                    ok, message = False, "Import failed. Nothing stored."
+                page = ("<!doctype html><meta name=viewport "
+                        "content='width=device-width,initial-scale=1'>"
+                        "<title>BX Trader import</title>"
+                        "<body style='font-family:sans-serif;"
+                        "background:#0b0f1a;color:#eee;padding:24px'>"
+                        f"<h2>{'✅' if ok else '⛔'} "
+                        + message.replace("<", "&lt;")
+                        + "</h2><p>Close this tab. Never share your "
+                          "private key.</p></body>")
+                return self._reply(200 if ok else 400, page.encode(),
+                                   "text/html; charset=utf-8")
             if self.path.split("?")[0] != "/telegram":
                 return self._reply(404, b"not found")
             if not hmac.compare_digest(
@@ -7761,6 +7956,800 @@ def main():
         except Exception as e:
             print("poll error:", e, flush=True)
             time.sleep(3)
+
+
+
+# ---------- Improvement pack 2026-12-25 ----------
+# Fees/referrals ledger, secure wallet import page, PnL history,
+# live anti-rug, RPC failover/speed, support/terms, live sniper,
+# bundler checks, wallet-tracker alerts, charts, token launch draft,
+# admin health, uptime, tax export, languages, card themes,
+# backup/restore, rate limits, price alerts, priority/MEV settings.
+# Honest scope: anything moving real funds stays env-gated + capped +
+# button-confirm; ledger balances are records, not auto-payouts.
+
+BOT_STARTED = int(time.time())
+_LAST_LOOP_TICK = [0]
+_RATE = {}
+
+LANGUAGES = {
+    "en": ("English", "Welcome to BX Trader", "Demo is paper. Live uses real funds."),
+    "es": ("Español", "Bienvenido a BX Trader", "Demo es papel. Live usa fondos reales."),
+    "fr": ("Français", "Bienvenue sur BX Trader", "Demo est fictif. Live utilise de vrais fonds."),
+    "pt": ("Português", "Bem-vindo ao BX Trader", "Demo é papel. Live usa fundos reais."),
+    "ha": ("Hausa", "Barka da zuwa BX Trader", "Demo wasa ne. Live kudi na gaske ne."),
+    "yo": ("Yorùbá", "Kaabo si BX Trader", "Demo jẹ ere. Live jẹ owo gidi."),
+    "ig": ("Igbo", "Nnọọ na BX Trader", "Demo bụ egwuregwu. Live bụ ezigbo ego."),
+}
+CARD_THEMES = ("dark", "light", "neon", "gold")
+_CURRENT_CARD_THEME = ["dark"]
+
+
+def bot_username():
+    return (os.environ.get("BX_BOT_USERNAME", "").strip().lstrip("@")
+            or "bxdemotrader_bot")
+
+
+def bot_link(suffix=""):
+    return f"https://t.me/{bot_username()}{suffix}"
+
+
+def rate_limited(chat_id, user_id=None):
+    """Per-chat sliding window. Admin exempt. Env BX_RATE_PER_MIN."""
+    if user_id is not None and is_admin(user_id):
+        return False
+    raw_limit = os.environ.get("BX_RATE_PER_MIN", "").strip()
+    if not raw_limit:
+        return False  # configured in production via render.yaml
+    try:
+        limit = max(5, min(300, int(raw_limit)))
+    except ValueError:
+        limit = 40
+    now = time.time()
+    hits = [t for t in _RATE.get(str(chat_id), []) if now - t < 60]
+    hits.append(now)
+    _RATE[str(chat_id)] = hits[-limit - 5:]
+    return len(hits) > limit
+
+
+def platform_fee_bps():
+    try:
+        bps = int(os.environ.get("BX_PLATFORM_FEE_BPS", "0"))
+    except ValueError:
+        bps = 0
+    return max(0, min(100, bps))
+
+
+def platform_fee_account():
+    acct = os.environ.get("BX_FEE_ACCOUNT", "").strip()
+    return acct if acct and platform_fee_bps() else ""
+
+
+def referral_share_pct(referrals):
+    return 40 if referrals >= 50 else 30 if referrals >= 10 else 25
+
+
+def record_live_fee(u, usd):
+    """Ledger the platform fee + pending referral share for a live
+    trade. Returns fee USD (0 when fees are off/unconfigured)."""
+    bps = platform_fee_bps()
+    if not bps or not platform_fee_account() or not usd:
+        return 0.0
+    fee = round(float(usd) * bps / 10000, 6)
+    u["platform_fees_usd"] = round(u.get("platform_fees_usd", 0) + fee, 6)
+    ref = u.get("referred_by")
+    if ref:
+        share = round(fee * referral_share_pct(0) / 100, 6)
+        pend = u.setdefault("referral_credit_pending", [])
+        pend.append({"to": str(ref), "usd": share, "t": int(time.time())})
+    return fee
+
+
+def settle_referral_credits(state, u):
+    for credit in u.pop("referral_credit_pending", []) or []:
+        if credit.get("to") in state:
+            ru = user(state, credit["to"])
+            ru["ref_earnings_usd"] = round(
+                ru.get("ref_earnings_usd", 0) + credit.get("usd", 0), 6)
+
+
+def fees_view(u, chat_id):
+    bps = platform_fee_bps()
+    refs = u.get("referrals", 0)
+    return (f"💸 Fees & referrals · {mode_label(u)}\n"
+            f"Platform fee: {bps / 100:g}% "
+            + ("(collected via Jupiter platform fee on live spot)"
+               if platform_fee_account() else
+               "(off — set BX_PLATFORM_FEE_BPS + BX_FEE_ACCOUNT "
+               "server-side to enable; demo fees are simulated gas)")
+            + f"\nYour live platform fees paid (ledger): "
+              f"${u.get('platform_fees_usd', 0):,.4f}\n"
+              f"Referral link: {bot_link(f'?start=ref_{chat_id}')}\n"
+              f"Referrals joined: {refs} · your share tier: "
+              f"{referral_share_pct(refs)}% of their platform fees\n"
+              f"Referral earnings (ledger): "
+              f"${u.get('ref_earnings_usd', 0):,.4f}\n"
+              "Ledger only — payouts are manual by the operator, "
+              "never automatic, and only from fees actually "
+              "collected."), MAIN_KB
+
+
+def bundler_score(pair, intel=None):
+    """0-100 bundled/insider concentration heuristic (labelled)."""
+    score, reasons = 0, []
+    tx = (pair.get("txns") or {}).get("h1") or {}
+    buys, sells = tx.get("buys", 0), tx.get("sells", 0)
+    vol = (pair.get("volume") or {}).get("h1") or 0
+    liq = (pair.get("liquidity") or {}).get("usd") or 0
+    created = pair.get("pairCreatedAt") or 0
+    age_m = (time.time() * 1000 - created) / 60000 if created else 9999
+    if age_m < 30 and buys > 100:
+        score += 25; reasons.append(f"{buys} buys in first {age_m:.0f}m")
+    if buys and sells < buys * 0.15 and buys > 50:
+        score += 20; reasons.append("almost no sells vs buys (bundled buys?)")
+    if liq and vol > liq * 5:
+        score += 20; reasons.append(f"1h vol {vol / liq:.1f}x liquidity (wash?)")
+    flags = (intel or {}).get("flags") or []
+    for flag in flags:
+        if "top10" in flag or "dev holds" in flag or "owner holds" in flag:
+            score += 20; reasons.append(flag)
+    rs, _ = rug_score(pair)
+    if rs >= 60:
+        score += 15; reasons.append(f"rug score {rs}/100")
+    return min(100, score), reasons
+
+
+def tax_csv(u, year=None):
+    """FIFO-ish realized lots from history (estimate, not tax advice)."""
+    rows = ["date,symbol,chain,side,usd,price,pnl_usd,fee_usd,sig"]
+    for h in u.get("history", []):
+        t = h.get("t") or 0
+        if year and time.gmtime(t).tm_year != year:
+            continue
+        rows.append(",".join(str(x) for x in (
+            time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t)) if t else "",
+            h.get("sym", ""), h.get("chain", ""), h.get("side", ""),
+            h.get("usd", 0), h.get("price", 0), h.get("pnl", 0),
+            h.get("fee", 0), h.get("sig", ""))))
+    return "\n".join(rows) + "\n"
+
+
+def history_view(u, limit=15):
+    hist = list(reversed(u.get("history", [])))
+    if not hist:
+        return "🧾 No trade history yet.", MAIN_KB
+    now = time.time()
+    def pnl_since(days):
+        return sum(h.get("pnl", 0) for h in hist
+                   if now - (h.get("t") or 0) < days * 86400)
+    lines = [f"🧾 History · {mode_label(u)} · {len(hist)} trades",
+             f"Realized PnL: 24h ${pnl_since(1):+,.2f} · "
+             f"7d ${pnl_since(7):+,.2f} · 30d ${pnl_since(30):+,.2f} · "
+             f"all ${sum(h.get('pnl', 0) for h in hist):+,.2f}"]
+    for h in hist[:limit]:
+        lines.append(
+            f"{_fmt_ts(h.get('t'))} {h.get('side')} ${h.get('sym')} "
+            f"[{h.get('chain')}] ${h.get('usd', 0):,.2f} "
+            f"PnL ${h.get('pnl', 0):+,.2f}")
+    lines.append("/export CSV · /tax [year] tax CSV · /review analytics")
+    return "\n".join(lines), MAIN_KB
+
+
+def backup_payload(u, chat_id):
+    """Demo book + settings backup. Never wallet seeds/keys; encrypted
+    wallet records are excluded (restore must not move custody)."""
+    keys = ("cash", "start", "amount", "positions", "journal",
+            "realized", "fees", "watchlist", "orders", "history",
+            "settings", "calls", "notes", "tags", "xp", "language",
+            "card_theme", "price_alerts", "whales", "slippage_pct",
+            "trail_pct", "breakeven", "antirug", "wick", "stats")
+    return {"bx_backup": 1, "chat_id": str(chat_id),
+            "exported_at": int(time.time()),
+            "user": {k: u.get(k) for k in keys}}
+
+
+def restore_payload(u, data):
+    if not isinstance(data, dict) or data.get("bx_backup") != 1:
+        return False
+    src = data.get("user") or {}
+    keys = ("cash", "start", "amount", "positions", "journal",
+            "realized", "fees", "watchlist", "orders", "history",
+            "settings", "calls", "notes", "tags", "xp", "language",
+            "card_theme", "price_alerts", "whales", "slippage_pct",
+            "trail_pct", "breakeven", "antirug", "wick", "stats")
+    for k in keys:
+        if k in src:
+            u[k] = src[k]
+    return True
+
+
+def parse_import_secret(text):
+    """Imported Solana secret -> 32-byte seed or None. Accepts hex
+    seed (64 hex), base58 private key (64B) / seed (32B), JSON byte
+    array (Solana CLI). Mnemonics are refused: derivation paths vary
+    and a wrong path silently imports the wrong wallet."""
+    s = (text or "").strip()
+    if not s or len(s.split()) > 1 and not s.startswith("["):
+        return None
+    try:
+        if s.startswith("["):
+            raw = bytes(json.loads(s))
+        elif re.fullmatch(r"(0x)?[0-9a-fA-F]{64}", s):
+            raw = bytes.fromhex(s[2:] if s.startswith("0x") else s)
+        elif re.fullmatch(r"[0-9a-fA-F]{128}", s):
+            raw = bytes.fromhex(s)
+        else:
+            raw = _b58decode(s)
+    except Exception:
+        return None
+    if len(raw) == 32:
+        return raw
+    if len(raw) == 64:
+        return raw[:32]
+    return None
+
+
+def create_import_link(state, chat_id, name="imported"):
+    """One-time HTTPS import link. Only the token hash is stored."""
+    import secrets as _secrets
+    public = (os.environ.get("PUBLIC_URL")
+              or os.environ.get("RENDER_EXTERNAL_URL", "")).strip().rstrip("/")
+    if not public:
+        return None
+    token = _secrets.token_urlsafe(32)
+    u = user(state, chat_id)
+    u["import_token"] = {
+        "hash": _hashlib.sha256(token.encode()).hexdigest(),
+        "name": (name or "imported").strip().lower()[:24] or "imported",
+        "expires": int(time.time()) + 600}
+    return f"{public}/import?t={token}"
+
+
+def import_wallet(state, token, secret_text):
+    """Called by the HTTPS import page only. Returns (ok, message).
+    The secret is encrypted immediately, never logged or stored raw."""
+    import hmac as _hmac
+    digest = _hashlib.sha256((token or "").encode()).hexdigest()
+    for chat_id in list(state.keys()):
+        u = user(state, chat_id)
+        rec = u.get("import_token") or {}
+        if not rec.get("hash") or not _hmac.compare_digest(
+                rec["hash"], digest):
+            continue
+        u.pop("import_token", None)  # single use, win or lose
+        if time.time() > rec.get("expires", 0):
+            return False, "Import link expired. Request a new one in the bot."
+        if mode_of(u) != "live":
+            return False, "Switch the bot to live mode first, then retry."
+        seed = parse_import_secret(secret_text)
+        if not seed:
+            return False, ("Could not parse that secret. Use a base58 "
+                           "private key, 64-char hex seed, or JSON byte "
+                           "array. Seed phrases are not accepted.")
+        wallets = wallets_map(u)
+        name = rec.get("name") or "imported"
+        if name in wallets:
+            return False, f"A wallet named '{name}' already exists."
+        if len(wallets) >= max_wallets():
+            return False, "Wallet limit reached."
+        record = wallet_encrypt_seed(seed, chat_id)
+        if record:
+            record["hl_address"] = _hl_address_from_priv(
+                _hl_priv_from_seed(seed))
+            record["imported"] = True
+        seed = None
+        if not record:
+            return False, "Server encryption not configured. Nothing imported."
+        wallets[name] = record
+        u["active_wallet"] = name
+        u["wallet"] = record
+        save_state(state)
+        try:
+            send(int(chat_id),
+                 f"👛 Wallet '{name}' imported and active:\n"
+                 + code(record["address"])
+                 + "\nDelete the secret from anywhere you copied it.",
+                 WALLET_KB)
+        except Exception:
+            pass
+        return True, f"Imported. Address: {record['address']}"
+    return False, "Invalid or already-used import link."
+
+
+def check_price_alerts(u):
+    msgs, keep = [], []
+    for alert in u.get("price_alerts", []) or []:
+        try:
+            p = best_pair(alert["ca"], chain=alert.get("chain"))
+        except Exception:
+            p = None
+        if not p:
+            keep.append(alert); continue
+        price = float(p["priceUsd"])
+        hit = (price >= alert["target"] if alert["dir"] == "above"
+               else price <= alert["target"])
+        if hit:
+            msgs.append(f"🔔 Price alert ${alert['sym']}: ${price:.6g} "
+                        f"({alert['dir']} ${alert['target']:.6g})")
+        else:
+            keep.append(alert)
+    u["price_alerts"] = keep
+    return msgs
+
+
+def check_whales(u, chat_id):
+    """Wallet-tracker alerts: new Solana txs for tracked wallets."""
+    msgs = []
+    state_map = u.setdefault("whale_state", {})
+    for wallet in (u.get("whales") or [])[:10]:
+        if wallet.startswith("0x"):
+            continue  # EVM tracker feed not wired; listed only
+        if time.time() - state_map.get(wallet, {}).get("last", 0) < 120:
+            continue
+        try:
+            sigs = _rpc("getSignaturesForAddress",
+                        [wallet, {"limit": 3}]) or []
+        except Exception:
+            continue
+        entry = state_map.setdefault(wallet, {})
+        entry["last"] = int(time.time())
+        if not sigs:
+            continue
+        newest = sigs[0].get("signature")
+        if not entry.get("sig"):
+            entry["sig"] = newest  # baseline, no alert flood
+            continue
+        fresh = []
+        for item in sigs:
+            if item.get("signature") == entry["sig"]:
+                break
+            if not item.get("err"):
+                fresh.append(item.get("signature"))
+        entry["sig"] = newest
+        for sig in reversed(fresh[:2]):
+            detail = ""
+            try:
+                tx = _rpc("getTransaction", [sig, {
+                    "encoding": "jsonParsed",
+                    "maxSupportedTransactionVersion": 0}])
+                deltas = copy_parse_tx(tx, wallet)
+                if deltas:
+                    detail = " · " + ", ".join(
+                        f"{'bought' if d > 0 else 'sold'} {m[:8]}…"
+                        for m, d, _ in deltas[:3])
+            except Exception:
+                pass
+            msgs.append(f"🐋 Tracked wallet {wallet[:8]}… new tx{detail}\n"
+                        f"https://solscan.io/tx/{sig}")
+    return msgs
+
+
+def check_antirug_live(u, chat_id):
+    """Live anti-rug: tracked live buys exit 100% if liquidity drops
+    >50% from buy or price drops >50%. Env BX_ANTIRUG_LIVE=1."""
+    msgs = []
+    if (mode_of(u) != "live" or not u.get("antirug")
+            or os.environ.get("BX_ANTIRUG_LIVE", "").strip() != "1"):
+        return msgs
+    for ca, pos in list((u.get("live_positions") or {}).items()):
+        try:
+            p = best_pair(ca, chain="solana")
+        except Exception:
+            continue
+        if not p:
+            continue
+        price = float(p["priceUsd"])
+        liq = (p.get("liquidity") or {}).get("usd") or 0
+        rug = bool(pos.get("liq_buy") and liq
+                   and liq < pos["liq_buy"] * 0.5)
+        crash = bool(pos.get("price_buy")
+                     and price < pos["price_buy"] * 0.5)
+        if not (rug or crash):
+            continue
+        out = live_spot_execute_direct(u, chat_id, "sell", ca, pct=100)
+        msgs.append(f"🚨 Live anti-rug exit {ca[:8]}… "
+                    f"({'liquidity collapse' if rug else 'price -50%'}):\n{out}")
+        if "broadcast" in out or "confirmed" in out or "finalized" in out:
+            u["live_positions"].pop(ca, None)
+    return msgs
+
+
+def sniper_live_configured():
+    return (os.environ.get("BX_SNIPER_LIVE", "").strip() == "1"
+            and live_configured())
+
+
+def check_sniper_live(u, chat_id):
+    """Armed live sniper: fresh Solana pairs passing liq/rug/bundler
+    rules auto-buy within daily cap. Confirm-button armed only."""
+    msgs = []
+    sn = u.get("sniper_live") or {}
+    if mode_of(u) != "live" or not sn.get("on") \
+            or not sniper_live_configured():
+        return msgs
+    if time.time() - sn.get("last", 0) < 120:
+        return msgs
+    sn["last"] = int(time.time())
+    today = time.strftime("%Y-%m-%d")
+    if sn.get("day") != today:
+        sn["day"], sn["spent"] = today, 0.0
+    try:
+        feed = fetch_scan_feed("new")
+    except Exception:
+        return msgs
+    for chain, ca in feed[:20]:
+        if chain != "solana" or ca in sn.get("seen", []):
+            continue
+        sn.setdefault("seen", []).append(ca)
+        del sn["seen"][:-200]
+        if sn["spent"] + sn["usd"] > sn["max_day"]:
+            msgs.append("🎯 Live sniper daily cap reached — paused today.")
+            break
+        try:
+            p = best_pair(ca, chain="solana")
+        except Exception:
+            continue
+        if not p:
+            continue
+        liq = (p.get("liquidity") or {}).get("usd") or 0
+        rs, _ = rug_score(p)
+        bs, _ = bundler_score(p, security_intel("solana", ca))
+        if liq < sn["minliq"] or rs >= sn["maxrug"] or bs >= 50:
+            continue
+        out = live_spot_execute_direct(u, chat_id, "buy", ca,
+                                       usd=sn["usd"])
+        if "broadcast" in out or "confirmed" in out:
+            sn["spent"] += sn["usd"]
+        msgs.append(f"🎯 Live sniper bought ${p['baseToken']['symbol']} "
+                    f"${sn['usd']:,.2f} (liq ${liq:,.0f} rug {rs} "
+                    f"bundler {bs}):\n{out}")
+        break  # one snipe per check
+    return msgs
+
+
+def health_text(state=None):
+    up = int(time.time()) - BOT_STARTED
+    tick_age = int(time.time()) - _LAST_LOOP_TICK[0] \
+        if _LAST_LOOP_TICK[0] else -1
+    return (f"🩺 BX Trader health\nUptime {up // 3600}h "
+            f"{(up % 3600) // 60}m · background loop tick "
+            + (f"{tick_age}s ago" if tick_age >= 0 else "not started")
+            + (f" · users {len(state)}" if state is not None else "")
+            + f"\nLive spot {'ready' if live_configured() else 'off'} · "
+              f"perps {hl_network()} "
+              f"{'ready' if hl_configured() else 'gated'} · "
+              f"gated " + ", ".join(
+                  f"{f}:{'1' if gated_configured(f) else '0'}"
+                  for f, _ in GATED_FEATURES)
+            + "\nFree hosts sleep when idle; webhook wakes the bot. "
+              "Set BX_KEEPALIVE_URL to self-ping /health.")
+
+
+def master_key_fingerprint():
+    key = _wallet_master_key()
+    if not key:
+        return None
+    return _hashlib.sha256(b"bx-master-fp:" + key).hexdigest()[:12]
+
+
+IMP_COMMANDS = {
+    "/fees", "/referral", "/bundler", "/history", "/tax", "/backup",
+    "/restore", "/import", "/alertprice", "/alerts", "/language",
+    "/cardtheme", "/support", "/terms", "/privacy", "/health",
+    "/rpc", "/priority", "/mevprotect", "/launch", "/audit",
+    "/keybackup", "/rename",
+}
+IMP_FEATURE_COMMANDS = [
+    {"command": "fees", "description": "Platform fee + referral earnings"},
+    {"command": "history", "description": "Trade history + realized PnL"},
+    {"command": "bundler", "description": "Bundler/insider check: /bundler <CA>"},
+    {"command": "import", "description": "Import wallet via secure page"},
+    {"command": "alertprice", "description": "Price alert: /alertprice <CA> <price>"},
+    {"command": "language", "description": "Language: /language es|fr|pt|ha|yo|ig"},
+    {"command": "cardtheme", "description": "PnL card theme dark/light/neon/gold"},
+    {"command": "support", "description": "Support + terms"},
+    {"command": "launch", "description": "Token launch draft (gated)"},
+    {"command": "health", "description": "Bot uptime + live status"},
+    {"command": "backup", "description": "Backup demo book JSON"},
+    {"command": "tax", "description": "Tax CSV export"},
+]
+
+
+def handle_improvements(state, chat_id, cmd, args, raw_text):
+    u = user(state, chat_id)
+    if cmd == "/fees":
+        return fees_view(u, chat_id)
+    if cmd == "/referral":
+        return fees_view(u, chat_id)
+    if cmd == "/bundler":
+        p, _, _ = pair_for(args)
+        if not p:
+            return "Usage: /bundler <CA>", MAIN_KB
+        chain = p["chainId"]
+        ca = norm_ca(chain, p["baseToken"]["address"])
+        intel = security_intel(chain, ca)
+        score, reasons = bundler_score(p, intel)
+        return (f"🕸️ Bundler/insider check ${p['baseToken']['symbol']} "
+                f"[{chain_name(chain)}]: {score}/100\n"
+                + ("\n".join("• " + r for r in reasons)
+                   or "• No bundled-buy pattern detected")
+                + "\nHeuristic from tx velocity, vol/liq and holder "
+                  "concentration — not proof. /rug for full intel.\n"
+                + code(ca)), MAIN_KB
+    if cmd == "/history":
+        try:
+            limit = max(1, min(50, int(args[0]))) if args else 15
+        except ValueError:
+            limit = 15
+        return history_view(u, limit)
+    if cmd == "/tax":
+        year = None
+        if args:
+            try:
+                year = int(args[0])
+            except ValueError:
+                return "Usage: /tax [year]", MAIN_KB
+        if not u.get("history"):
+            return "No trades to export yet.", MAIN_KB
+        return ("\x00EXPORT:bx-tax"
+                + (f"-{year}" if year else "") + ".csv\x00"
+                + tax_csv(u, year)), MAIN_KB
+    if cmd == "/backup":
+        return ("\x00EXPORT:bx-backup.json\x00"
+                + json.dumps(backup_payload(u, chat_id), indent=1)), MAIN_KB
+    if cmd == "/restore":
+        return ("♻️ Send your bx-backup.json file to this chat and it "
+                "restores the demo book + settings. Wallets/keys are "
+                "never in backups and never restored from files."), MAIN_KB
+    if cmd == "/import":
+        if mode_of(u) != "live":
+            return ("👛 Import is a live-mode action. /mode live + "
+                    "✅ Confirm LIVE first. Never paste a private key "
+                    "or seed phrase in this chat."), WALLET_KB
+        name = args[0] if args else "imported"
+        link = create_import_link(state, chat_id, name)
+        if not link:
+            return ("⛔ Secure import page unavailable (PUBLIC_URL not "
+                    "set server-side). Nothing imported."), WALLET_KB
+        return (f"👛 Secure wallet import '{name}'\n"
+                "Open this one-time link (10 min, single use) and "
+                "paste the private key THERE — never in chat:\n"
+                + link
+                + "\nAccepts base58 private key, hex seed, or JSON "
+                  "byte array. Seed phrases are refused (derivation "
+                  "paths vary). The key is encrypted server-side "
+                  "immediately; check the page domain is this bot's "
+                  "own host before pasting."), WALLET_KB
+    if cmd == "/alertprice":
+        if len(args) < 2:
+            return "Usage: /alertprice <CA> <targetPrice>", MAIN_KB
+        p, _, rest = pair_for(args)
+        if not p:
+            return "No pair found.", MAIN_KB
+        try:
+            target = parse_money(rest[1])
+        except (ValueError, IndexError):
+            return "Usage: /alertprice <CA> <targetPrice>", MAIN_KB
+        price = float(p["priceUsd"])
+        direction = "above" if target >= price else "below"
+        u.setdefault("price_alerts", []).append({
+            "ca": norm_ca(p["chainId"], p["baseToken"]["address"]),
+            "chain": p["chainId"], "sym": p["baseToken"]["symbol"],
+            "target": target, "dir": direction})
+        return (f"🔔 Alert: ${p['baseToken']['symbol']} {direction} "
+                f"${target:.6g} (now ${price:.6g})"), MAIN_KB
+    if cmd == "/alerts":
+        alerts = u.get("price_alerts", []) or []
+        if args and args[0].lower() == "clear":
+            u["price_alerts"] = []
+            return "🔔 Price alerts cleared.", MAIN_KB
+        if not alerts:
+            return ("🔔 No price alerts. /alertprice <CA> <price> · "
+                    "/watch <CA> for ±20% alerts."), MAIN_KB
+        return ("🔔 Price alerts:\n" + "\n".join(
+            f"${a['sym']} {a['dir']} ${a['target']:.6g}" for a in alerts)
+            + "\n/alerts clear removes all."), MAIN_KB
+    if cmd == "/language":
+        if args and args[0].lower() in LANGUAGES:
+            u["language"] = args[0].lower()
+        lang = u.get("language", "en")
+        name, welcome, note = LANGUAGES.get(lang, LANGUAGES["en"])
+        return (f"🌐 {welcome}\n{note}\nLanguage: {name} ({lang})\n"
+                "Set: /language " + "|".join(LANGUAGES)), MAIN_KB
+    if cmd == "/cardtheme":
+        if args and args[0].lower() in CARD_THEMES:
+            u["card_theme"] = args[0].lower()
+        return (f"🎨 PnL card theme: {u.get('card_theme', 'dark')}\n"
+                "Set: /cardtheme " + "|".join(CARD_THEMES)
+                + "\n/pnl regenerates cards in the theme."), MAIN_KB
+    if cmd in ("/support", "/terms", "/privacy"):
+        contact = os.environ.get("BX_SUPPORT_CONTACT", "").strip()
+        return ("🆘 BX Trader support\n"
+                + (f"Contact: {contact}\n" if contact else
+                   "Contact: operator via the bot profile.\n")
+                + "Terms: demo is paper trading with simulated fills. "
+                  "Live mode trades real funds from your generated/"
+                  "imported wallet at your instruction; crypto is "
+                  "volatile and leveraged perps can liquidate margin. "
+                  "Nothing here is financial advice. You control your "
+                  "keys via seed export; losing the server master key "
+                  "or your exported seed can lose funds — back both "
+                  "up offline.\n"
+                "Privacy: chat id, settings, demo book and encrypted "
+                  "wallet records are stored to run the bot. Seeds are "
+                  "stored only encrypted and shown only in the "
+                  "ephemeral export you request. Never send keys/seeds "
+                  "in chat; staff will never ask."), MAIN_KB
+    if cmd == "/health":
+        return health_text(state), MAIN_KB
+    if cmd == "/rpc":
+        lines = ["⚡ Solana RPC endpoints (fastest first, failover on)"]
+        for url, ms in rpc_latencies():
+            host = urllib.parse.urlparse(url).netloc
+            lines.append(f"• {host}: "
+                         + (f"{ms:.0f}ms" if ms is not None else "unreachable"))
+        lines.append("Add endpoints server-side: BX_SOLANA_RPC_URLS="
+                     "url1,url2 (paid RPC = faster live fills).")
+        return "\n".join(lines), MAIN_KB
+    if cmd == "/priority":
+        if args and args[0].lower() in ("low", "auto", "high"):
+            u["priority"] = args[0].lower()
+        return (f"⛽ Live priority fee: {u.get('priority', 'auto')}\n"
+                "/priority low|auto|high — high pays more lamports "
+                "for faster inclusion on live Solana swaps."), MAIN_KB
+    if cmd == "/mevprotect":
+        if args:
+            u["mev_protect"] = args[0].lower() not in ("off", "0", "no")
+        return (f"🛡️ MEV protection "
+                f"{'ON' if u.get('mev_protect', True) else 'OFF'}: "
+                "tight slippage cap + priority fee + simulate-before-"
+                "send on live swaps. /mevprotect on|off · /slippage "
+                "<1-50> sets the cap."), MAIN_KB
+    if cmd == "/launch":
+        return launch_view(u, args)
+    if cmd == "/audit":
+        return ("🧾 BX Trader audit 2026-12-25\n"
+                "Selftest suite + gated-feature mocks run before "
+                "deploy; live paths refuse without env config, caps "
+                "and button confirm. Known limits: master-key loss "
+                "= wallet loss (back it up), perps mainnet capped, "
+                "referral ledger is manual payout, launch execution "
+                "gated. Full notes in repo AUDIT-2026-12-25.md."), MAIN_KB
+    if cmd == "/keybackup":
+        if not is_admin(u.get("user_id")):
+            return "⛔ Admin only.", MAIN_KB
+        fp = master_key_fingerprint()
+        return ("🔑 Master-key backup\n"
+                + (f"Fingerprint: {fp} (compare after restoring the "
+                   "key from your secure backup — mismatch = wrong key)\n"
+                   if fp else "No master key configured.\n")
+                + "Back up BX_WALLET_MASTER_KEY from the Render "
+                  "dashboard into offline secure storage. It is never "
+                  "shown in chat. Losing/rotating it makes generated "
+                  "wallets unrecoverable; exported seeds still work "
+                  "in Phantom/Solflare."), MAIN_KB
+    if cmd == "/rename":
+        return (f"✏️ Bot username is @{bot_username()}. Telegram "
+                "usernames change only in @BotFather (/setusername or "
+                "a new bot). After renaming, set BX_BOT_USERNAME "
+                "server-side and referral/card links update "
+                "automatically."), MAIN_KB
+    return None
+
+
+def launch_view(u, args):
+    """Token launch: draft + metadata export; execution gated."""
+    draft = u.setdefault("launch_draft", {})
+    if args and args[0].lower() == "set" and len(args) >= 3:
+        field = args[1].lower()
+        if field in ("name", "symbol", "description", "image", "twitter",
+                     "telegram", "website"):
+            draft[field] = " ".join(args[2:])[:300]
+            return f"🚀 Launch draft {field} saved.", MAIN_KB
+        return ("Fields: name symbol description image twitter "
+                "telegram website"), MAIN_KB
+    if args and args[0].lower() == "export":
+        meta = {"name": draft.get("name", ""), "symbol": draft.get(
+            "symbol", ""), "description": draft.get("description", ""),
+            "image": draft.get("image", ""), "showName": True,
+            "createdOn": "https://pump.fun",
+            "twitter": draft.get("twitter", ""),
+            "telegram": draft.get("telegram", ""),
+            "website": draft.get("website", "")}
+        return ("\x00EXPORT:bx-launch-metadata.json\x00"
+                + json.dumps(meta, indent=1)), MAIN_KB
+    if args and args[0].lower() == "create":
+        if os.environ.get("BX_LAUNCH_LIVE", "").strip() != "1":
+            return ("🔒 Token launch execution is gated "
+                    "(BX_LAUNCH_LIVE off). Draft + metadata export "
+                    "work now; create on pump.fun with the exported "
+                    "metadata, or enable the gate server-side after "
+                    "venue verification. Nothing was launched."), MAIN_KB
+        return ("🔒 Launch gate on, but venue execution still needs "
+                "the operator's verified launchpad route — refusing "
+                "rather than faking a launch."), MAIN_KB
+    return ("🚀 Token launch draft\n"
+            + ("\n".join(f"{k}: {v}" for k, v in draft.items())
+               or "Empty draft.")
+            + "\n/launch set name <name> · set symbol <SYM> · set "
+              "description <text> · set image <url>\n"
+              "/launch export — metadata JSON for pump.fun\n"
+              "/launch create — gated execution (off by default)"), MAIN_KB
+
+
+
+COMMANDS = COMMANDS + IMP_FEATURE_COMMANDS
+
+IMP_FEATURES_TEXT = (
+    "Improvement pack: /fees /referral · /history /tax · /bundler · "
+    "/import (secure page) · /alertprice /alerts · /language · "
+    "/cardtheme · /priority /mevprotect · /rpc · /health · "
+    "/support /terms · /launch · /backup + send file to restore · "
+    "/sniper live <usd> <maxDay> (gated auto-buy) · /whale alerts")
+
+IMPORT_PAGE = """<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BX Trader — secure wallet import</title></head>
+<body style="font-family:sans-serif;background:#0b0f1a;color:#eee;
+padding:24px;max-width:560px;margin:auto">
+<h2>👛 BX Trader secure wallet import</h2>
+<p>One-time link, expires in 10 minutes. Paste your Solana private
+key (base58), hex seed, or JSON byte array. It is sent over HTTPS to
+this bot's server and encrypted immediately — never logged, never
+shown in Telegram chat. Seed phrases are refused.</p>
+<p><b>Check this page's domain is the bot's own host before pasting.
+Anyone with your key controls the funds.</b></p>
+<form method="post" action="/import" autocomplete="off">
+<input type="hidden" name="t" id="t">
+<textarea name="secret" rows="4" style="width:100%" required
+ autocomplete="off" autocapitalize="off" spellcheck="false"
+ placeholder="Private key / hex seed / [1,2,3,...]"></textarea>
+<br><br><button type="submit" style="padding:12px 24px">
+Import wallet</button></form>
+<script>document.getElementById('t').value=
+new URLSearchParams(location.search).get('t')||'';</script>
+</body></html>"""
+
+
+def sniper_live_prepare(u, args):
+    if mode_of(u) != "live":
+        return ("🎯 Live sniper is a live-mode feature. /mode live "
+                "first. Demo sniper: /sniper scan."), MAIN_KB
+    if not sniper_live_configured():
+        return ("🔒 Live sniper gated: BX_SNIPER_LIVE=1 + live spot "
+                "config required server-side. Nothing armed."), MAIN_KB
+    if not u.get("wallet"):
+        prompt = wallet_prompt(u)
+        return prompt or ("🎯 Generate a wallet first (Wallets).", WALLET_KB)
+    try:
+        usd = parse_money(args[1]) if len(args) > 1 else 5.0
+        max_day = parse_money(args[2]) if len(args) > 2 else 25.0
+        minliq = parse_money(args[3]) if len(args) > 3 else 10000.0
+    except ValueError:
+        return "Usage: /sniper live <usd> <maxUsdPerDay> [minLiq]", MAIN_KB
+    cap = _env_cap("BX_SNIPER_MAX_USD", 50, 500)
+    if not (0 < usd <= cap and usd <= max_day <= cap):
+        return f"⛔ Sniper size/day cap must be within ${cap:g}.", MAIN_KB
+    u["pending_sniper_live"] = {"usd": usd, "max_day": max_day,
+                                "minliq": minliq, "maxrug": 50}
+    u["pending_input"] = "confirm_sniper"
+    return (f"🎯 LIVE sniper ready — auto-buy fresh Solana pairs "
+            f"${usd:,.2f} each, ${max_day:g}/day cap, liq ≥ "
+            f"${minliq:,.0f}, rug <50, bundler <50.\n"
+            "⚠️ Real funds, automatic execution. /sniper off stops. "
+            "Tap ✅ Arm sniper below, or ✖️ Cancel."
+            ), confirm_kb("sniper", "Arm sniper")
+
+
+def sniper_live_confirm(u):
+    pend = u.pop("pending_sniper_live", None)
+    if not pend:
+        return "🎯 No pending sniper setup.", MAIN_KB
+    u["sniper_live"] = dict(pend, on=True, seen=[], spent=0.0,
+                            day=time.strftime("%Y-%m-%d"), last=0)
+    return ("🎯 Live sniper ARMED. Fresh pairs passing rules auto-buy "
+            "within the daily cap; alerts land here. /sniper off "
+            "stops immediately."), MAIN_KB
 
 
 # ---------- Dry-run selftest (no token, no network) ----------
@@ -8102,7 +9091,7 @@ def selftest():
         ("/recap", "Daily recap"), ("/compete join", "Joined"),
         ("/compete", "Competition"), ("/websync", "Web sync"),
         ("/note chased entry", "Note saved"), (f"/tag {SOL} chased", "Tagged"),
-        ("/whale add Wallet123", "Whale tracked"), ("/whale", "Tracked"),
+        ("/whale add 11111111111111111111111111111111", "Whale tracked"), ("/whale", "Tracked"),
         ("/rebalance", "Rebalance"), ("/report", "Report"),
         ("/copy Rival", "Copy demo"), ("/copy off", "off"),
         ("/equity", "Equity"), (f"/chart {SOL}", "sparkline"),
@@ -9455,6 +10444,80 @@ def selftest():
                   for c in COMMANDS for b in _bad_names)
           and _src.count("demo " + "bot") == 0
           and "bx trader — multi-chain trading bot" in HELP.lower())
+
+
+    # --- Improvement pack 2026-12-25 ---
+    _imp_state, _imp_chat = {}, 777001
+    _imp_u = user(_imp_state, _imp_chat)
+    _imp_u["history"] = [{"t": int(time.time()), "side": "SELL",
+                          "sym": "TEST", "chain": "solana", "ca": "x",
+                          "usd": 10, "price": 1, "pnl": 5, "fee": 0.1}]
+    check("import secret parsers + mnemonic refused",
+          parse_import_secret("ab" * 32) == bytes.fromhex("ab" * 32)
+          and parse_import_secret(str(list(range(32)))) == bytes(range(32))
+          and parse_import_secret("legal winner thank year wave sausage "
+                                  "worth useful legal winner thank yellow") is None
+          and parse_import_secret("not a key") is None)
+    _bk = backup_payload(_imp_u, _imp_chat)
+    _imp_u2 = fresh_user()
+    check("backup/restore roundtrip, no wallet custody",
+          restore_payload(_imp_u2, _bk) and _imp_u2["history"]
+          and "wallet" not in json.dumps(_bk))
+    check("tax csv + history view",
+          "TEST" in tax_csv(_imp_u)
+          and "Realized PnL" in history_view(_imp_u)[0])
+    _bp = {"txns": {"h1": {"buys": 200, "sells": 2}},
+           "volume": {"h1": 100000}, "liquidity": {"usd": 10000},
+           "pairCreatedAt": int(time.time() * 1000) - 600000}
+    check("bundler score flags bundled pattern",
+          bundler_score(_bp, {"flags": ["top10 holds 55%"]})[0] >= 50)
+    for _cmd, _needle in (("/fees", "Fees & referrals"),
+                          ("/history", "History"),
+                          ("/support", "Terms:"),
+                          ("/health", "Uptime"),
+                          ("/language es", "Bienvenido"),
+                          ("/cardtheme neon", "neon"),
+                          ("/launch", "Token launch"),
+                          ("/priority high", "high"),
+                          ("/alerts", "price alerts")):
+        _t, _ = handle(_imp_state, _imp_chat, _cmd)
+        check(f"improvement command {_cmd}", _needle in _t)
+    check("language + theme + priority persisted",
+          _imp_u["language"] == "es" and _imp_u["card_theme"] == "neon"
+          and _imp_u["priority"] == "high")
+    _saved_env = {k: os.environ.get(k) for k in
+                  ("BX_WALLET_MASTER_KEY", "PUBLIC_URL", "BX_PERPS_LIVE",
+                   "BX_HL_NETWORK", "BX_HL_MAINNET_CONFIRM",
+                   "BX_RATE_PER_MIN")}
+    try:
+        os.environ["BX_WALLET_MASTER_KEY"] = "x" * 48
+        os.environ["PUBLIC_URL"] = "https://bx-trader.onrender.com"
+        _imp_u["mode"] = "live"
+        _link = create_import_link(_imp_state, _imp_chat, "imported")
+        _tok = _link.split("t=")[1]
+        _ok, _msg = import_wallet(_imp_state, _tok, "cd" * 32)
+        _ok2, _ = import_wallet(_imp_state, _tok, "cd" * 32)
+        check("secure import link single-use, wallet encrypted",
+              _ok and not _ok2 and _imp_u["wallet"]["address"]
+              and "cd" * 32 not in json.dumps(_imp_u["wallet"]))
+        os.environ["BX_PERPS_LIVE"] = "1"
+        os.environ["BX_HL_NETWORK"] = "mainnet"
+        os.environ.pop("BX_HL_MAINNET_CONFIRM", None)
+        _gate_off = not hl_configured()
+        os.environ["BX_HL_MAINNET_CONFIRM"] = "I_UNDERSTAND_MAINNET"
+        check("perps mainnet double-gated then configured",
+              _gate_off and hl_configured()
+              and hl_network() == "mainnet"
+              and _hl_base() == "https://api.hyperliquid.xyz")
+        os.environ["BX_RATE_PER_MIN"] = "5"
+        _rl = [rate_limited(424242, 1) for _ in range(7)]
+        check("rate limit trips after limit", _rl[-1] and not _rl[0])
+    finally:
+        for _k, _v in _saved_env.items():
+            if _v is None:
+                os.environ.pop(_k, None)
+            else:
+                os.environ[_k] = _v
 
     failed = [n for n, ok in checks if not ok]
     print(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed")

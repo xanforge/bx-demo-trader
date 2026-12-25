@@ -307,3 +307,28 @@ Solana/HL address in Wallets + on wallet generation, and copy
 private key / seed / HL key / addresses on the ephemeral seed
 export (buttons die with the auto-deleted message).
 Selftest 349/349.
+
+## Improvement pack 2026-12-25 + perps mainnet
+
+- **Perps MAINNET** (Hyperliquid): blueprint sets
+  `BX_HL_NETWORK=mainnet` + `BX_HL_MAINNET_CONFIRM=I_UNDERSTAND_MAINNET`.
+  Caps $100 notional / 5x isolated, button confirm per order.
+  Deposit mainnet USDC to the HL address in Wallets first.
+- Fees/referrals: `/fees` ledger + tiers; collection via Jupiter
+  platform fee stays off until `BX_PLATFORM_FEE_BPS` +
+  `BX_FEE_ACCOUNT` are set server-side.
+- Import wallet: `/import [name]` → one-time secure HTTPS page
+  (never paste keys in chat). `/wallet import` too.
+- `/history` PnL windows · `/tax [year]` CSV · `/bundler <CA>` ·
+  `/alertprice <CA> <price>` + `/alerts` · whale tracker alerts on
+  new Solana txs (`/whale add/remove`) · live anti-rug exit
+  (`BX_ANTIRUG_LIVE`) · live sniper `/sniper live <usd> <maxDay>`
+  (gated, capped, button-armed) · `/priority low|auto|high` ·
+  `/mevprotect` · `/rpc` latencies + RPC failover
+  (`BX_SOLANA_RPC_URLS`) · `/language en|es|fr|pt|ha|yo|ig` ·
+  `/cardtheme dark|light|neon|gold` · `/support` `/terms` ·
+  `/health` uptime · `/launch` draft + metadata export (execution
+  gated) · `/backup` JSON + send file back to restore ·
+  rate limits (`BX_RATE_PER_MIN`) · admin `/keybackup` fingerprint.
+- Audit notes: `AUDIT-2026-12-25.md`. Selftest 366/366 with
+  cryptography installed.

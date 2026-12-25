@@ -37,13 +37,16 @@ services:
       # bytes. Losing/rotating it makes generated wallets unrecoverable.
       - key: BX_WALLET_MASTER_KEY
         generateValue: true
-      # Live perps (Hyperliquid) safely gated: testnet default, caps on.
-      # Mainnet requires BX_HL_NETWORK=mainnet AND
-      # BX_HL_MAINNET_CONFIRM=I_UNDERSTAND_MAINNET set by owner.
+      # Live perps (Hyperliquid) MAINNET configured 2026-12-25 by
+      # owner direction. Double gate satisfied in blueprint; caps
+      # stay $100 notional / 5x, isolated, button-confirm per order.
+      # Fund HL address with mainnet USDC before first order.
       - key: BX_PERPS_LIVE
         value: "1"
       - key: BX_HL_NETWORK
-        value: "testnet"
+        value: "mainnet"
+      - key: BX_HL_MAINNET_CONFIRM
+        value: "I_UNDERSTAND_MAINNET"
       - key: BX_HL_MAX_NOTIONAL_USD
         value: "100"
       - key: BX_HL_MAX_LEV
@@ -72,3 +75,28 @@ services:
         value: "50"
       - key: BX_MAX_WALLETS
         value: "5"
+      # Improvement pack 2026-12-25
+      - key: BX_SNIPER_LIVE
+        value: "1"
+      - key: BX_SNIPER_MAX_USD
+        value: "50"
+      - key: BX_ANTIRUG_LIVE
+        value: "1"
+      - key: BX_RATE_PER_MIN
+        value: "40"
+      - key: BX_BOT_USERNAME
+        value: "bxdemotrader_bot"
+      # Platform fee OFF until fee account set (Jupiter feeAccount
+      # must be a token account for the output mint):
+      - key: BX_PLATFORM_FEE_BPS
+        value: "0"
+      - key: BX_FEE_ACCOUNT
+        sync: false
+      - key: BX_SOLANA_RPC_URLS
+        sync: false
+      - key: BX_SUPPORT_CONTACT
+        sync: false
+      - key: BX_KEEPALIVE_URL
+        sync: false
+      - key: BX_LAUNCH_LIVE
+        value: "0"
