@@ -1219,6 +1219,7 @@ def fresh_user():
             "copy_target": "", "comp": {}, "referrals": 0, "exported": False,
             "pnl_last_ref": "",
             "mode": "demo", "mode_confirm_pending": False,
+            "nav_stack": ["m:menu"], "nav_transient": False,
             "perps": [], "perp_seq": 0, "wallet": None,
             "perp_settings": {"lev_cap": 20, "margin_mode": "isolated",
                               "tp_default": 0, "sl_default": 0},
@@ -6156,7 +6157,7 @@ def confirm_live(u):
             "/mode demo switches back instantly."), WALLET_KB
 
 
-def confirm_action(u, chat_id, action):
+def _confirm_action_inner(u, chat_id, action):
     """Inline ✅ Confirm / ✖️ Cancel buttons for every gated action.
     Stale buttons (no matching pending state) refuse safely."""
     if action == "cancel":
@@ -6212,7 +6213,7 @@ def confirm_action(u, chat_id, action):
             "nothing executed. Start the action again."), main_kb(u)
 
 
-def handle(state, chat_id, text, name=None, user_id=None, username=None):
+def _handle_inner(state, chat_id, text, name=None, user_id=None, username=None):
     """Text command → (reply_text, keyboard)."""
     parts = text.strip().split()
     if not parts:
@@ -6674,7 +6675,7 @@ def do_sell_cmd(u, ref, pct):
             f"PnL ${pnl:+,.2f}\nCash ${u['cash']:,.2f}{note}"), MAIN_KB
 
 
-def handle_callback(state, chat_id, data, user_id=None, username=None):
+def _handle_callback_inner(state, chat_id, data, user_id=None, username=None):
     """Inline button → (reply_text, keyboard)."""
     u = user(state, chat_id)
     u["_chat_id"] = chat_id
@@ -6875,6 +6876,208 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
             key = u.get("last_key", "")
         return do_sell_cmd(u, key, float(pct))
     return HELP, MAIN_KB
+
+
+# ---------- Back-button navigation ----------
+# Every sub-screen gets [⬅️ Back] [🏠 Menu]: Back replays the previous
+# *screen* (never a buy/sell/confirm action), Menu jumps straight home.
+# The stack stores only safe, replayable view callbacks. Action results
+# (fills, confirmations, settings changes) are transient: Back returns
+# to the screen the action was started from and cancels any pending
+# confirmation/prompt instead of leaving it armed behind the user.
+
+_NAV_EXACT = {
+    "m:help", "m:chains", "m:hub", "m:balance", "m:positions",
+    "m:risk", "m:review", "m:leaderboard", "m:watchlist", "m:orders",
+    "m:presets", "m:amount", "m:adjustbal", "m:setexact", "m:mode",
+    "exits:view",
+}
+_NAV_PREFIXES = (
+    "hubsec:", "hub:", "perp:", "perppick:", "perpsym:",
+    "perplong:", "perpshort:", "scan:", "card:", "pick:",
+    "pickref:", "size:",
+)
+# Screens whose replay would re-queue a card image: Back may return
+# *from* them, but they are not pushed as replay targets.
+_NAV_TRANSIENT = {"m:pnl", "m:profile", "m:journal"}
+
+
+def _is_nav_screen(data):
+    if not isinstance(data, str) or data in _NAV_TRANSIENT:
+        return False
+    if data in _NAV_EXACT:
+        return True
+    if data.startswith("adm:"):
+        return data != "adm:export"
+    return data.startswith(_NAV_PREFIXES)
+
+
+def _nav_stack(u):
+    stack = u.get("nav_stack")
+    if not isinstance(stack, list) or not stack:
+        stack = ["m:menu"]
+        u["nav_stack"] = stack
+    # Drop anything unsafe/corrupt from older state; cap history.
+    stack[:] = [x for x in stack
+                if x == "m:menu" or _is_nav_screen(x)][-20:]
+    if not stack or stack[0] != "m:menu":
+        stack.insert(0, "m:menu")
+    return stack
+
+
+def _with_back_button(keyboard):
+    """Append [⬅️ Back] [🏠 Menu], replacing any lone Menu button.
+    Seed-export keyboards already carry their own Back-delete button
+    and are left untouched."""
+    rows = []
+    for row in (keyboard or {}).get("inline_keyboard", []):
+        if any(b.get("callback_data") == "seed:delete" for b in row):
+            return keyboard
+        kept = [dict(b) for b in row
+                if b.get("callback_data") not in ("m:menu", "nav:back")]
+        if kept:
+            rows.append(kept)
+    callbacks = {b.get("callback_data")
+                 for row in rows for b in row}
+    if {"m:hub", "m:help"} <= callbacks:
+        # The full main-menu grid is already on this screen; a lone
+        # Back row is enough (no duplicate Menu button).
+        rows.append([{"text": "⬅️ Back", "callback_data": "nav:back"}])
+    else:
+        rows.append([{"text": "⬅️ Back", "callback_data": "nav:back"},
+                     {"text": "🏠 Menu", "callback_data": "m:menu"}])
+    return {"inline_keyboard": rows}
+
+
+def _cancel_pending(u):
+    """Backing out abandons prompts/confirmations (same clearing as
+    the ✖️ Cancel button, plus text prompts)."""
+    u["mode_confirm_pending"] = False
+    if u.get("pending_input") in (
+            "wallet_generate", "wallet_export", "wallet_export_show",
+            "confirm_withdraw", "confirm_bridge", "confirm_order",
+            "confirm_copy", "live_perp", "live_trade",
+            "confirm_sniper", "confirm_exits", "confirm_launch",
+            "perp_long", "perp_short", "addbalance") or str(
+            u.get("pending_input", "")).startswith("perp_open:"):
+        u["pending_input"] = ""
+    for _k in ("pending_withdraw", "pending_bridge",
+               "pending_live_order", "pending_copy_live",
+               "pending_live_perp", "pending_live_trade",
+               "pending_wallet_name", "pending_sniper_live",
+               "pending_exit", "pending_launch"):
+        u.pop(_k, None)
+
+
+def _nav_result(u, text, keyboard, *, screen=None, transient=False,
+                reset=False):
+    """Record where the user now is and attach Back/Menu if useful."""
+    stack = _nav_stack(u)
+    if reset:
+        stack[:] = ["m:menu"]
+        u["nav_transient"] = False
+        return text, keyboard
+    if screen and _is_nav_screen(screen):
+        if stack[-1] != screen:
+            stack.append(screen)
+            del stack[:-20]
+        u["nav_transient"] = False
+    elif transient:
+        u["nav_transient"] = True
+    # Back is shown on every sub-screen and on transient results
+    # started from one; the main menu itself stays clean.
+    if len(stack) > 1 or u.get("nav_transient"):
+        keyboard = _with_back_button(keyboard)
+    return text, keyboard
+
+
+def confirm_action(u, chat_id, action):
+    text, keyboard = _confirm_action_inner(u, chat_id, action)
+    if action == "cancel":
+        return _nav_result(u, text, keyboard, reset=True)
+    # Confirmation outcomes are transient; seed export keeps its own
+    # Back-delete keyboard via _with_back_button's seed guard.
+    return _nav_result(u, text, keyboard, transient=True)
+
+
+def handle_callback(state, chat_id, data, user_id=None, username=None):
+    """Inline button → (reply_text, keyboard), with Back navigation."""
+    u = user(state, chat_id)
+    stack = _nav_stack(u)
+    if data == "nav:back":
+        _cancel_pending(u)
+        if u.get("nav_transient"):
+            # Result/confirmation screen: return to its origin screen
+            # without popping it.
+            u["nav_transient"] = False
+            target = stack[-1]
+        elif len(stack) > 1:
+            stack.pop()  # current screen
+            target = stack[-1]
+        else:
+            target = "m:menu"
+        if target == "m:menu":
+            text, keyboard = _handle_callback_inner(
+                state, chat_id, target, user_id=user_id,
+                username=username)
+            return _nav_result(u, text, keyboard, reset=True)
+        text, keyboard = _handle_callback_inner(
+            state, chat_id, target, user_id=user_id, username=username)
+        return _nav_result(u, text, keyboard, screen=target)
+    if data == "m:menu":
+        text, keyboard = _handle_callback_inner(
+            state, chat_id, data, user_id=user_id, username=username)
+        return _nav_result(u, text, keyboard, reset=True)
+    text, keyboard = _handle_callback_inner(
+        state, chat_id, data, user_id=user_id, username=username)
+    if _is_nav_screen(data):
+        return _nav_result(u, text, keyboard, screen=data)
+    return _nav_result(u, text, keyboard, transient=True)
+
+
+# Text commands that open a replayable screen, so Back from the next
+# screen returns here. Commands with arguments/actions stay transient.
+_CMD_SCREENS = {
+    "/hub": "m:hub", "/trojan": "m:hub", "/chains": "m:chains",
+    "/balance": "m:balance", "/positions": "m:positions",
+    "/risk": "m:risk", "/review": "m:review", "/mode": "m:mode",
+    "/perps": "hub:perps", "/wallet": "hub:wallets",
+    "/wallets": "hub:wallets", "/settings": "hub:settings",
+    "/terminal": "hub:terminal", "/portfolio": "hub:portfolio",
+    "/rewards": "hub:rewards", "/security": "hub:security",
+    "/tracker": "hub:tracker", "/gas": "hub:gas",
+    "/multiwallet": "hub:multiwallet", "/exits": "exits:view",
+    "/exit": "exits:view", "/ladder": "exits:view",
+    "/watchlist": "m:watchlist", "/orders": "m:orders",
+    "/preset": "m:presets", "/leaderboard": "m:leaderboard",
+}
+
+
+def handle(state, chat_id, text, name=None, user_id=None, username=None):
+    """Text command → (reply_text, keyboard), with Back navigation."""
+    parts = text.strip().split()
+    cmd = parts[0].lower().split("@")[0] if parts else ""
+    args = parts[1:] if len(parts) > 1 else []
+    reply_text, keyboard = _handle_inner(
+        state, chat_id, text, name=name, user_id=user_id,
+        username=username)
+    if reply_text is None:
+        return reply_text, keyboard
+    u = user(state, chat_id)
+    if cmd in ("/start", "/help", "/menu", "/reset"):
+        return _nav_result(u, reply_text, keyboard, reset=True)
+    if cmd == "/scan" and (not args or args[0].lower() in
+                           ("new", "trending", "boosted")):
+        screen = "scan:" + (args[0].lower() if args else "trending")
+        return _nav_result(u, reply_text, keyboard, screen=screen)
+    if not args and cmd in _CMD_SCREENS:
+        return _nav_result(u, reply_text, keyboard,
+                           screen=_CMD_SCREENS[cmd])
+    if len(parts) == 1 and not cmd.startswith("/") and u.get("last_key"):
+        # Bare CA/link/ticker opened a token card: Back can replay it.
+        screen = "card:" + _cb_key(u["last_key"], "card")
+        return _nav_result(u, reply_text, keyboard, screen=screen)
+    return _nav_result(u, reply_text, keyboard, transient=True)
 
 
 def auto_sell_loop(state):
@@ -8004,7 +8207,8 @@ def process_update(state, upd):
         if cb.get("data") == "seed:delete":
             try:
                 send(chat, "🗑️ Seed export deleted. If you saved it, "
-                     "keep it offline and never share it.", WALLET_KB)
+                     "keep it offline and never share it.",
+                     _with_back_button(WALLET_KB))
             except Exception:
                 pass
             return
@@ -8700,7 +8904,7 @@ def run_webhook(state):
                     + f" fees:{1 if fees_configured() else 0}"
                     + f" perps={hl_network()}:"
                     + ("1" if hl_configured() else "0")
-                    + " app:2"
+                    + " app:3"
                     + f" uptime={int(time.time()) - BOT_STARTED}s"
                     ).encode()
             self._reply(200, body)
@@ -12418,6 +12622,62 @@ def selftest():
 
 
 
+    # --- Back-button navigation (Back + Menu, previous screen) ---
+    _nst, _nchat = {}, 31337
+    def _nav_btns(_k):
+        return [(b.get("text"), b.get("callback_data"))
+                for row in _k["inline_keyboard"] for b in row]
+    t, k = handle_callback(_nst, _nchat, "m:hub")
+    check("back button beside Menu on sub-screens",
+          _nav_btns(k)[-2:] == [("⬅️ Back", "nav:back"),
+                                ("🏠 Menu", "m:menu")])
+    handle_callback(_nst, _nchat, "hubsec:trade")
+    handle_callback(_nst, _nchat, "hub:perps")
+    t, k = handle_callback(_nst, _nchat, "perp:settings")
+    check("nav stack records screen path",
+          _nst[str(_nchat)]["nav_stack"] == [
+              "m:menu", "m:hub", "hubsec:trade", "hub:perps",
+              "perp:settings"])
+    t, k = handle_callback(_nst, _nchat, "nav:back")
+    check("back returns to previous screen (perps, not menu)",
+          "Perps" in t
+          and _nst[str(_nchat)]["nav_stack"][-1] == "hub:perps")
+    t, k = handle_callback(_nst, _nchat, "nav:back")
+    check("back again returns to section screen",
+          "Trade" in t
+          and _nst[str(_nchat)]["nav_stack"][-1] == "hubsec:trade")
+    t, k = handle_callback(_nst, _nchat, "m:menu")
+    check("menu jumps home + resets stack, no back row on main menu",
+          _nst[str(_nchat)]["nav_stack"] == ["m:menu"]
+          and not any(c == "nav:back" for _, c in _nav_btns(k)))
+    # Transient confirmation: Back cancels it, returns to origin.
+    handle_callback(_nst, _nchat, "m:mode")
+    t, k = handle_callback(_nst, _nchat, "mode:live")
+    check("confirm screen carries Back + Menu",
+          _nst[str(_nchat)]["mode_confirm_pending"]
+          and ("⬅️ Back", "nav:back") in _nav_btns(k)
+          and ("🏠 Menu", "m:menu") in _nav_btns(k))
+    t, k = handle_callback(_nst, _nchat, "nav:back")
+    check("back from confirm cancels pending + returns to mode screen",
+          not _nst[str(_nchat)]["mode_confirm_pending"]
+          and _nst[str(_nchat)]["mode"] == "demo"
+          and "BX Trader modes" in t)
+    # Command-opened screens join the same stack.
+    handle(_nst, _nchat, "/hub")
+    t, k = handle(_nst, _nchat, "/perps")
+    check("command screens get Back + Menu",
+          ("⬅️ Back", "nav:back") in _nav_btns(k)
+          and _nst[str(_nchat)]["nav_stack"][-1] == "hub:perps")
+    t, k = handle_callback(_nst, _nchat, "nav:back")
+    check("back from command screen returns to hub",
+          "BX Hub" in t
+          and _nst[str(_nchat)]["nav_stack"][-1] == "m:hub")
+    # Seed-export keyboard keeps its own Back-delete, no duplicate.
+    _seed_kb = _with_back_button(SEED_EXPORT_KB)
+    check("seed export back-delete untouched by nav row",
+          [b.get("callback_data") for row in _seed_kb["inline_keyboard"]
+           for b in row] == ["seed:delete", "hub:wallets", "m:menu"])
+
     # Mini App: initData auth, state payload, demo buy/sell via API
     import hashlib as _hl2
     def _init_data(uid, token="test-token", age=0):
@@ -12517,9 +12777,12 @@ def selftest():
         check("miniapp state carries risk desk + stats",
               "risk" in _res["state"] and "verdict" in _res["state"]["risk"]
               and "win_rate" in _res["state"]["stats"])
-        check("miniapp html loads + username injected",
+        check("miniapp html loads + username injected + back button",
               "BX Trader" in miniapp_html()
-              and "__BOT_USERNAME__" not in miniapp_html())
+              and "__BOT_USERNAME__" not in miniapp_html()
+              and 'id="backBtn"' in miniapp_html()
+              and "BackButton" in miniapp_html()
+              and "goBack" in miniapp_html())
         t, k = handle(state, chat, "/app")
         check("/app command gives Mini App button",
               "Mini App" in t

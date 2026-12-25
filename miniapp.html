@@ -21,6 +21,7 @@ select{background:#0d0d10;border:1px solid var(--line);color:var(--txt);border-r
 .pill{display:inline-block;padding:3px 9px;border-radius:99px;border:1px solid var(--line);background:var(--card2);font-size:11px;font-weight:800}
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 header{position:sticky;top:0;z-index:10;background:rgba(10,10,12,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);padding:calc(10px + env(safe-area-inset-top)) 16px 10px;display:flex;align-items:center;gap:10px}
+#backBtn{display:none;flex:none;padding:8px 11px;border-radius:10px;font-weight:900}
 .logo{width:36px;height:36px;border-radius:10px;background:#000;border:1px solid var(--acc);display:flex;align-items:center;justify-content:center;font-weight:900;color:var(--acc);font-size:15px;flex:none}
 header h1{font-size:17px}header .sub{font-size:11px;color:var(--mut)}
 .badge{margin-left:auto;font-weight:800;font-size:11px;padding:5px 10px;border-radius:99px;letter-spacing:.5px;border:1px solid var(--line);background:var(--card2);color:var(--txt);cursor:pointer}
@@ -76,6 +77,7 @@ a{color:var(--blue);text-decoration:none}
 </head>
 <body>
 <header>
+  <button id="backBtn" aria-label="Back">⬅️ Back</button>
   <div class="logo">BX</div>
   <div><h1>BX Trader</h1><div class="sub" id="who">Telegram Mini App</div></div>
   <button class="badge demo" id="modeBadge">🟢 DEMO</button>
@@ -185,6 +187,34 @@ const cls = n => n >= 0 ? "pos" : "neg";
 let S = null, current = null, amount = 5, feed = "trending", busy = false, feedTokens = [];
 
 if (tg) { try { tg.ready(); tg.expand(); } catch(e){} }
+let currentSection = "sec-portfolio";
+const navHistory = [];
+function updateBackButton(){
+  const show = navHistory.length > 0;
+  $("backBtn").style.display = show ? "block" : "none";
+  try {
+    if (tg && tg.BackButton) {
+      if (show) tg.BackButton.show(); else tg.BackButton.hide();
+    }
+  } catch(e){}
+}
+function goSection(id, push = true){
+  if (push && id !== currentSection) navHistory.push(currentSection);
+  currentSection = id;
+  document.querySelectorAll("[data-nav]").forEach(x =>
+    x.classList.toggle("on", x.dataset.nav === id));
+  const el = $(id);
+  if (el) el.scrollIntoView({behavior:"smooth"});
+  updateBackButton();
+}
+function goBack(){
+  const prev = navHistory.pop();
+  if (prev) goSection(prev, false);
+  else updateBackButton();
+}
+$("backBtn").onclick = goBack;
+try { if (tg && tg.BackButton) tg.BackButton.onClick(goBack); } catch(e){}
+updateBackButton();
 const initData = tg ? (tg.initData || "") : "";
 const tgUser = tg && tg.initDataUnsafe ? tg.initDataUnsafe.user : null;
 if (tgUser) $("who").textContent = "Hi " + (tgUser.first_name || "trader") + " · same book as the bot";
@@ -374,8 +404,10 @@ function renderFeed(){
 }
 function bindDynamic(){
   document.querySelectorAll("[data-load]").forEach(el => el.onclick = () => guard(async () => {
+    const origin = el.closest("section");
+    if (origin && origin.id) currentSection = origin.id;
     await loadToken(el.dataset.load, el.dataset.chain);
-    window.scrollTo({top:0, behavior:"smooth"});
+    goSection("sec-trade");
   }));
   document.querySelectorAll("[data-sell]").forEach(el => el.onclick = () => guard(async () => {
     const live = S && S.mode === "live";
@@ -406,8 +438,7 @@ function bindExtras(){
 const _bindDynamic = bindDynamic;
 bindDynamic = function(){ _bindDynamic(); bindExtras(); };
 document.querySelectorAll("[data-nav]").forEach(b => b.onclick = () => {
-  document.querySelectorAll("[data-nav]").forEach(x => x.classList.toggle("on", x === b));
-  const el = $(b.dataset.nav); if (el) el.scrollIntoView({behavior:"smooth"});
+  goSection(b.dataset.nav);
 });
 document.querySelectorAll("[data-pctcash]").forEach(b => b.onclick = () => {
   if (!S) { toast("Open in Telegram first"); return; }

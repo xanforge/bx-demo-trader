@@ -14,6 +14,11 @@ age, liq/mcap, buy pressure, volume/liquidity), quick % -of-cash sizing,
 in-app watch/unwatch + price alerts, positions with sell % + sorting,
 trending/new/boosted feeds with filter/sort, watchlist, journal, demo
 balance top-up, demo/live switch, bottom navigation, 30s auto-refresh.
+Navigation: every bot sub-screen carries **⬅️ Back** (previous screen)
+beside **🏠 Menu** (straight home) — Back replays only safe view
+screens, never a buy/sell/confirm action, and backing out of a
+confirmation/prompt cancels it. The Mini App has a visible Back button
+plus Telegram's native BackButton, returning to the previous section.
 Demo trades use the same paper engine; live trades use the same Jupiter
 quote → dry-run simulate → ✅ Confirm (in-app) → broadcast path, capped and
 gated exactly as in chat. The API returns public wallet addresses only —
@@ -83,7 +88,7 @@ Commands: `/start /chains /balance /addbalance /setbalance /setamount /buy <CA> 
 /positions /pnl /sell <CA> [pct] /journal /reset`. Auto-sell alerts (50% @ 2x,
 20% @ 5x, 15% @ 10x, 10% @ 25x, 5% moonbag, SL −50%) pushed to chat,
 checked every 15s, all chains.
-Selftest: `python3 telegram_bot.py --selftest` (390/390 with cryptography installed, 2026-12-25).
+Selftest: `python3 telegram_bot.py --selftest` (377/379 locally without `cryptography` — the 2 failures are the known fail-closed crypto checks that pass on Render; all 10 Back-navigation checks pass, 2026-12-25).
 Go-live: BotFather `/newbot` → token via Secure Vault only,
 never chat → assistant writes `.env` (600) → `bash systemd/install.sh`
 (systemd service, run.sh fallback). Dry run: `--selftest`.
