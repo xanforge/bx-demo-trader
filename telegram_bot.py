@@ -8337,6 +8337,40 @@ COMMANDS = [
 
 
 
+# View-only callbacks are safe to auto-retry once when a transient
+# external call (DexScreener/RPC/HL) drops mid-render — that drop used
+# to surface as a dead-end "Connection hiccup" on a plain menu tap
+# (2026-12-25). Action callbacks (confirm:, buy/sell, wallet, mode
+# switch, settings writes) are NEVER auto-retried: a blind retry
+# could double-execute.
+_VIEW_CALLBACK_PREFIXES = ("m:", "hub:", "hubsec:", "nav:", "scan:",
+                           "perppick:", "perpsym:")
+_VIEW_CALLBACKS = {"exits:view"}
+# Read-only text commands (no args) get the same one-retry treatment.
+_VIEW_COMMANDS = {"/start", "/help", "/menu", "/hub", "/chains",
+                  "/balance", "/positions", "/watchlist", "/orders",
+                  "/journal", "/risk", "/review", "/profile",
+                  "/leaderboard", "/presets", "/mode", "/wallets",
+                  "/wallet", "/perps", "/portfolio", "/terminal",
+                  "/settings", "/security", "/tracker", "/gas",
+                  "/multiwallet", "/exits", "/app"}
+
+
+def _callback_is_view(data):
+    data = str(data or "")
+    return data in _VIEW_CALLBACKS or \
+        data.startswith(_VIEW_CALLBACK_PREFIXES)
+
+
+def _log_update_error(kind, detail, e):
+    """Full traceback in server logs (callback/command named, never
+    message bodies or secrets) so a hiccup is diagnosable after."""
+    import traceback
+    slog("update_error", kind=kind, detail=str(detail)[:60],
+         err=type(e).__name__)
+    traceback.print_exception(type(e), e, e.__traceback__)
+
+
 def process_update(state, upd):
     """Handle one Telegram update (shared by polling + webhook modes).
     Duplicate update_ids (webhook retries) are dropped, never
@@ -8378,14 +8412,35 @@ def _process_update_inner(state, upd):
             u = user(state, chat)
             if frm.get("first_name"):
                 u["name"] = frm["first_name"][:32]
+            _data = cb.get("data", "")
             try:
                 text, keyboard = handle_callback(
-                    state, chat, cb.get("data", ""),
+                    state, chat, _data,
                     user_id=frm.get("id"), username=frm.get("username"))
             except Exception as e:
-                print("callback error:", e, flush=True)
-                text, keyboard = ("\u26a0\ufe0f Connection hiccup \u2014 "
-                                  "tap again in a few seconds."), MAIN_KB
+                _log_update_error("callback", _data, e)
+                text, keyboard = None, None
+                if _callback_is_view(_data):
+                    # Transient drop on a view tap: retry once before
+                    # bothering the user with a hiccup.
+                    time.sleep(1)
+                    try:
+                        text, keyboard = handle_callback(
+                            state, chat, _data,
+                            user_id=frm.get("id"),
+                            username=frm.get("username"))
+                    except Exception as e2:
+                        _log_update_error("callback_retry", _data, e2)
+                if text is None:
+                    if str(_data).startswith("confirm:"):
+                        text = ("\u26a0\ufe0f Connection hiccup during "
+                                "that confirmation \u2014 check "
+                                "Positions/Wallets before tapping "
+                                "again, so nothing runs twice.")
+                    else:
+                        text = ("\u26a0\ufe0f Connection hiccup \u2014 "
+                                "tap again in a few seconds.")
+                    keyboard = main_kb(user(state, chat))
             save_state(state)
         if text:
             try:
@@ -8439,14 +8494,30 @@ def _process_update_inner(state, upd):
         return
     frm = msg.get("from") or {}
     with _lock:
+        _cmd = text_in.strip().split()[0].lower().split("@")[0] \
+            if text_in.strip() else ""
         try:
             text, keyboard = handle(
                 state, chat, text_in, name=frm.get("first_name"),
                 user_id=frm.get("id"), username=frm.get("username"))
         except Exception as e:
-            print("handle error:", e, flush=True)
-            text, keyboard = ("\u26a0\ufe0f Connection hiccup \u2014 "
-                              "try again in a few seconds."), MAIN_KB
+            _log_update_error("message", _cmd, e)
+            text, keyboard = None, None
+            if _cmd in _VIEW_COMMANDS and \
+                    len(text_in.strip().split()) == 1:
+                time.sleep(1)
+                try:
+                    text, keyboard = handle(
+                        state, chat, text_in,
+                        name=frm.get("first_name"),
+                        user_id=frm.get("id"),
+                        username=frm.get("username"))
+                except Exception as e2:
+                    _log_update_error("message_retry", _cmd, e2)
+            if text is None:
+                text = ("\u26a0\ufe0f Connection hiccup \u2014 "
+                        "try again in a few seconds.")
+                keyboard = main_kb(user(state, chat))
         save_state(state)
     if text and text.startswith("\x00SEED\x00"):
         try:
@@ -13094,6 +13165,17 @@ def selftest():
               "skeleton" in miniapp_html()
               and "debounce" in miniapp_html()
               and 'loading="lazy"' in miniapp_html())
+        # Connection-hiccup fix: view taps auto-retry, actions never do
+        check("view callbacks classified retry-safe",
+              _callback_is_view("m:watchlist")
+              and _callback_is_view("hub:wallets")
+              and _callback_is_view("nav:back")
+              and _callback_is_view("exits:view"))
+        check("action callbacks never auto-retried",
+              not _callback_is_view("confirm:buy")
+              and not _callback_is_view("mode:live")
+              and not _callback_is_view("wallet:generate")
+              and not _callback_is_view("sell:all"))
     finally:
         globals()["TOKEN"] = _saved_token
 
