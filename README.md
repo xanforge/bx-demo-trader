@@ -8,8 +8,12 @@ Trojan/Maestro-style multi-chain trading bot with two modes: **🟢 Demo** (defa
 `miniapp.html` + `/api/app` on the same Render service (`GET /app`).
 Auth is Telegram WebApp `initData` HMAC validation against the bot token;
 the app shares the exact per-chat book with the bot (private chat id = user
-id): portfolio, trade (CA/link/ticker), positions with sell %, trending/new/
-boosted feeds, watchlist, journal, demo balance top-up, demo/live switch.
+id): portfolio + risk desk (deployed %, largest position, SL loss, win
+rate), trade (CA/link/ticker) with explainable pair-risk score (liquidity,
+age, liq/mcap, buy pressure, volume/liquidity), quick % -of-cash sizing,
+in-app watch/unwatch + price alerts, positions with sell % + sorting,
+trending/new/boosted feeds with filter/sort, watchlist, journal, demo
+balance top-up, demo/live switch, bottom navigation, 30s auto-refresh.
 Demo trades use the same paper engine; live trades use the same Jupiter
 quote → dry-run simulate → ✅ Confirm (in-app) → broadcast path, capped and
 gated exactly as in chat. The API returns public wallet addresses only —

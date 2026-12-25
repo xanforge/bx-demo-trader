@@ -9,7 +9,16 @@
 <style>
 :root{--bg:#0a0a0c;--card:#141418;--card2:#1b1b21;--line:#26262e;--txt:#f2f2f5;--mut:#9a9aa5;--grn:#22c55e;--red:#ef4444;--amb:#f59e0b;--acc:#a3e635;--blue:#38bdf8}
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
-body{background:var(--bg);color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding-bottom:calc(28px + env(safe-area-inset-bottom))}
+body{background:var(--bg);color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding-bottom:calc(92px + env(safe-area-inset-bottom))}
+section{scroll-margin-top:76px}
+#bottomNav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:grid;grid-template-columns:repeat(5,1fr);background:rgba(16,16,20,.96);backdrop-filter:blur(10px);border-top:1px solid var(--line);padding:8px 6px calc(8px + env(safe-area-inset-bottom))}
+#bottomNav button{background:none;border:none;color:var(--mut);font-size:11px;padding:6px 2px;border-radius:10px}
+#bottomNav button b{display:block;font-size:19px;margin-bottom:2px}
+#bottomNav button.on{color:var(--acc);background:rgba(163,230,53,.08)}
+.riskbar{height:8px;background:#0d0d10;border-radius:99px;overflow:hidden;margin:8px 0}
+.riskbar i{display:block;height:100%;border-radius:99px}
+select{background:#0d0d10;border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:9px;font-size:13px;font-weight:700}
+.pill{display:inline-block;padding:3px 9px;border-radius:99px;border:1px solid var(--line);background:var(--card2);font-size:11px;font-weight:800}
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 header{position:sticky;top:0;z-index:10;background:rgba(10,10,12,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);padding:calc(10px + env(safe-area-inset-top)) 16px 10px;display:flex;align-items:center;gap:10px}
 .logo{width:36px;height:36px;border-radius:10px;background:#000;border:1px solid var(--acc);display:flex;align-items:center;justify-content:center;font-weight:900;color:var(--acc);font-size:15px;flex:none}
@@ -74,7 +83,7 @@ a{color:var(--blue);text-decoration:none}
 <main>
   <div id="authWarn" class="warn mid" style="display:none">Open this app inside Telegram (bot menu button or /app) to load your BX book. Trending below is public preview only — no trading outside Telegram.</div>
 
-  <section class="card">
+  <section class="card" id="sec-portfolio">
     <h2><span>Portfolio</span><button class="ghost" id="refreshBtn" style="padding:4px 10px;font-size:12px">↻ Refresh</button></h2>
     <div class="equity mono" id="equity">–</div>
     <div class="small" id="equitySub">Loading your book…</div>
@@ -95,9 +104,11 @@ a{color:var(--blue);text-decoration:none}
       </div>
     </div>
     <div class="small" id="walletLine" style="margin-top:10px"></div>
+    <div id="riskDesk" style="margin-top:14px"></div>
+    <div class="small" id="updatedLine" style="margin-top:8px"></div>
   </section>
 
-  <section class="card">
+  <section class="card" id="sec-trade">
     <h2>Trade</h2>
     <div class="row">
       <input id="caInput" placeholder="Paste CA, link, or $ticker…" style="flex:1;min-width:200px" autocomplete="off">
@@ -112,29 +123,35 @@ a{color:var(--blue);text-decoration:none}
       </div>
       <div class="row" style="margin-top:14px"><button class="buy" id="buyBtn">BUY</button></div>
       <div class="small" id="buyNote" style="margin-top:8px"></div>
+      <label>Quick size (% of demo cash)</label>
+      <div class="row"><button data-pctcash="5">5%</button><button data-pctcash="10">10%</button><button data-pctcash="25">25%</button><button data-pctcash="50">50%</button></div>
+      <div class="row" style="margin-top:12px"><button id="watchBtn">👁️ Watch</button><input id="alertTarget" type="number" step="any" min="0" placeholder="Alert price $" style="flex:1;min-width:110px"><button id="alertBtn">🔔 Alert</button></div>
     </div>
     <div id="tradeResult"></div>
   </section>
 
-  <section class="card">
+  <section class="card" id="sec-positions">
     <h2>Open positions <span class="mut" id="posCount" style="text-transform:none;letter-spacing:0"></span></h2>
+    <div class="row" style="margin-bottom:10px"><select id="posSort"><option value="value">Sort: value</option><option value="mult">Sort: multiple</option><option value="pnl">Sort: PnL</option></select></div>
     <div id="positions"><div class="small">Loading…</div></div>
   </section>
 
-  <section class="card">
+  <section class="card" id="sec-discover">
     <h2>Discover</h2>
     <div class="tabs">
       <button data-feed="trending" class="on">🔥 Trending</button>
       <button data-feed="new">🆕 New pairs</button>
       <button data-feed="boosted">🚀 Boosted</button>
     </div>
+    <div class="row" style="margin-top:10px"><input id="feedFilter" placeholder="Filter symbol / chain…" style="flex:1;min-width:140px"><select id="feedSort"><option value="feed">Sort: feed</option><option value="mcap">Market cap</option><option value="liquidity">Liquidity</option><option value="change">1h change</option><option value="risk">Lowest risk</option></select></div>
     <div id="trending" style="margin-top:8px"><div class="small">Loading live pairs…</div></div>
     <div class="small" style="margin-top:8px">DexScreener feeds — trending ≠ safe. Check liquidity, age and holders before every buy.</div>
   </section>
 
-  <section class="card">
-    <h2>Watchlist</h2>
+  <section class="card" id="sec-watch">
+    <h2>Watchlist + alerts</h2>
     <div id="watchlist"><div class="small">—</div></div>
+    <label>Price alerts</label><div id="alerts"><div class="small">—</div></div>
   </section>
 
   <section class="card">
@@ -152,6 +169,7 @@ a{color:var(--blue);text-decoration:none}
     <div class="small" style="margin-top:10px">Perps, sniper, copy, limit/DCA, exits, withdraw, bridge and seed export live in the bot chat with button confirmations. Never send private keys or seed phrases in chat or in this app.</div>
   </section>
 </main>
+<nav id="bottomNav"><button data-nav="sec-portfolio" class="on"><b>💼</b>Book</button><button data-nav="sec-trade"><b>⚡</b>Trade</button><button data-nav="sec-positions"><b>📊</b>Positions</button><button data-nav="sec-discover"><b>🔥</b>Discover</button><button data-nav="sec-watch"><b>👁️</b>Watch</button></nav>
 <div id="toast"></div>
 <script>
 "use strict";
@@ -164,7 +182,7 @@ const fmtP = p => p >= 1 ? "$"+(+p).toFixed(4) : p >= 0.01 ? "$"+(+p).toFixed(5)
 const fmtBig = n => n >= 1e9 ? "$"+(n/1e9).toFixed(2)+"B" : n >= 1e6 ? "$"+(n/1e6).toFixed(2)+"M" : n >= 1e3 ? "$"+(n/1e3).toFixed(1)+"K" : fmt$(n);
 const pct = n => (n >= 0 ? "+" : "") + (+n || 0).toFixed(1) + "%";
 const cls = n => n >= 0 ? "pos" : "neg";
-let S = null, current = null, amount = 5, feed = "trending", busy = false;
+let S = null, current = null, amount = 5, feed = "trending", busy = false, feedTokens = [];
 
 if (tg) { try { tg.ready(); tg.expand(); } catch(e){} }
 const initData = tg ? (tg.initData || "") : "";
@@ -224,7 +242,9 @@ function renderState(){
     + ` · perps ${S.perps_network}${S.perps_configured ? " ✅" : " ⛔"}`;
   const poss = S.positions || [];
   $("posCount").textContent = poss.length ? poss.length + " open" : "";
-  $("positions").innerHTML = poss.length ? poss.map(p => `
+  const sortKey = ($("posSort")||{}).value || "value";
+  const sortedPoss = [...poss].sort((a,b) => (b[sortKey]||0) - (a[sortKey]||0));
+  $("positions").innerHTML = poss.length ? sortedPoss.map(p => `
     <div class="position">
       <div class="top"><span class="sym">$${esc(p.sym)} <span class="mut" style="font-size:12px">[${esc(p.chain_name)}]</span></span>
       <span class="mult ${cls(p.mult - 1)}">${p.mult.toFixed(2)}x</span></div>
@@ -243,10 +263,28 @@ function renderState(){
   $("watchlist").innerHTML = wl.length ? wl.map(x => `
     <div class="tok" data-load="${esc(x.ca)}" data-chain="${esc(x.chain)}">
       <div><div class="nm">$${esc(x.sym)}</div><div class="sm">${esc(x.chain)} · watched @ ${fmtP(x.price)}</div></div>
-    </div>`).join("") : '<div class="small">Nothing watched yet — /watch &lt;CA&gt; in the bot.</div>';
+      <div class="rt"><button data-unwatch="${esc(x.ca)}">Remove</button></div>
+    </div>`).join("") : '<div class="small">Nothing watched yet — load a token in Trade and tap 👁️ Watch.</div>';
   const j = S.journal || [];
   $("journal").innerHTML = j.length ? j.map(x => `<div class="jrow">${esc(x)}</div>`).join("")
     : '<div class="small">Trades will land here.</div>';
+  const r = S.risk || {};
+  $("riskDesk").innerHTML = `<label style="margin-top:0">🛡️ Risk desk</label>
+    <div style="font-weight:800">${esc(r.verdict || "")}</div>
+    <div class="kv"><span class="k">Deployed</span><span class="v">${(r.deployed_pct||0).toFixed(0)}% of equity</span>
+    <span class="k">Cash buffer</span><span class="v">${(r.cash_pct||0).toFixed(0)}%</span>
+    <span class="k">Largest position</span><span class="v">${(r.largest_pct||0).toFixed(0)}%</span>
+    <span class="k">Loss if all hit SL</span><span class="v neg">-${fmt$(r.sl_loss||0).slice(1)}</span>
+    <span class="k">Closed / win rate</span><span class="v">${(S.stats||{}).closed||0} · ${(S.stats||{}).win_rate==null?"—":S.stats.win_rate+"%"}</span>
+    <span class="k">Slippage cap</span><span class="v">${S.slippage_pct||15}%</span></div>`;
+  $("updatedLine").textContent = "Updated " + new Date().toLocaleTimeString() + " · auto-refresh 30s";
+  const al = S.alerts || [];
+  $("alerts").innerHTML = al.length ? al.map((a,i) => `
+    <div class="tok" style="cursor:default"><div><div class="nm">$${esc(a.sym)}</div>
+    <div class="sm">${esc(a.dir)} ${fmtP(a.target)}</div></div>
+    <div class="rt"><button data-alert-del="${i}">Remove</button></div></div>`).join("")
+    + '<div class="row" style="margin-top:8px"><button id="alertClear" class="ghost">Clear all alerts</button></div>'
+    : '<div class="small">No price alerts. Load a token in Trade and set one.</div>';
   renderBuyBtn();
   bindDynamic();
 }
@@ -279,6 +317,13 @@ function tokenHtml(t){
       <span class="k">Volume 24h</span><span class="v">${fmtBig(t.volume_24h||0)}</span>
       <span class="k">CA (tap row to copy)</span><span class="v mono" id="caCopy" style="cursor:pointer">${esc(t.ca)}</span>
     </div>
+    <div style="margin-top:12px"><span class="pill">${esc(t.risk_label||"")} risk · ${t.risk_score??"—"}/100</span>
+    <div class="riskbar"><i style="width:${t.risk_score||0}%;background:${(t.risk_score||0)>=55?"var(--red)":(t.risk_score||0)>=35?"var(--amb)":"var(--grn)"}"></i></div>
+    <div class="small">${(t.risk_reasons||[]).length ? "⚠️ " + t.risk_reasons.map(esc).join(" · ") : "No pair-level red flags. Still check holders/authority in bot intel."}</div>
+    <div class="kv"><span class="k">Age</span><span class="v">${t.age_hours==null?"—":t.age_hours<1?Math.round(t.age_hours*60)+"m":t.age_hours<48?t.age_hours.toFixed(1)+"h":(t.age_hours/24).toFixed(1)+"d"}</span>
+    <span class="k">Liquidity / mcap</span><span class="v">${t.liq_mcap_pct==null?"—":t.liq_mcap_pct+"%"}</span>
+    <span class="k">Buy pressure 1h</span><span class="v">${t.buy_pressure_pct==null?"—":t.buy_pressure_pct+"% buys"}</span>
+    <span class="k">Volume / liquidity</span><span class="v">${t.vol_liq_ratio==null?"—":t.vol_liq_ratio+"x"}</span></div></div>
     ${t.liquidity < 15000 ? '<div class="warn mid">⚠️ Thin liquidity — heavy slippage / exit risk.</div>' : ""}
     ${t.url ? `<div class="small" style="margin-top:8px"><a href="${esc(t.url)}" target="_blank" rel="noopener">DexScreener chart ↗</a></div>` : ""}`;
 }
@@ -306,15 +351,26 @@ async function loadFeed(){
   $("trending").innerHTML = '<div class="small">Loading live pairs…</div>';
   try {
     const d = await api("trending", {feed});
-    const list = d.tokens || [];
+    feedTokens = d.tokens || [];
+    renderFeed();
+  } catch(e){ $("trending").innerHTML = '<div class="small">Feed unavailable right now — paste a CA above.</div>'; }
+}
+function renderFeed(){
+    let list = [...feedTokens];
+    const q = (($("feedFilter")||{}).value || "").trim().toLowerCase();
+    if (q) list = list.filter(t => (t.symbol+" "+t.name+" "+t.chain_name).toLowerCase().includes(q));
+    const sk = ($("feedSort")||{}).value || "feed";
+    if (sk === "mcap") list.sort((a,b)=>(b.mcap||0)-(a.mcap||0));
+    else if (sk === "liquidity") list.sort((a,b)=>(b.liquidity||0)-(a.liquidity||0));
+    else if (sk === "change") list.sort((a,b)=>(((b.price_change||{}).h1)||0)-(((a.price_change||{}).h1)||0));
+    else if (sk === "risk") list.sort((a,b)=>(a.risk_score??99)-(b.risk_score??99));
     $("trending").innerHTML = list.length ? list.map(t => `
       <div class="tok" data-load="${esc(t.ca)}" data-chain="${esc(t.chain)}">
         ${t.image ? `<img src="${esc(t.image)}" onerror="this.style.display='none'">` : `<img alt="">`}
-        <div><div class="nm">$${esc(t.symbol)}</div><div class="sm">${esc(t.chain_name)} · MC ${fmtBig(t.mcap||0)} · Liq ${fmtBig(t.liquidity||0)}</div></div>
+        <div><div class="nm">$${esc(t.symbol)}</div><div class="sm">${esc(t.chain_name)} · MC ${fmtBig(t.mcap||0)} · Liq ${fmtBig(t.liquidity||0)} · ${esc(t.risk_label||"")} ${t.risk_score??""}</div></div>
         <div class="rt"><div class="pr mono">${fmtP(t.price)}</div><div class="chg ${cls((t.price_change||{}).h1||0)}">${pct((t.price_change||{}).h1||0)} 1h</div></div>
-      </div>`).join("") : '<div class="small">No pairs returned right now.</div>';
+      </div>`).join("") : '<div class="small">No pairs match.</div>';
     bindDynamic();
-  } catch(e){ $("trending").innerHTML = '<div class="small">Feed unavailable right now — paste a CA above.</div>'; }
 }
 function bindDynamic(){
   document.querySelectorAll("[data-load]").forEach(el => el.onclick = () => guard(async () => {
@@ -335,6 +391,47 @@ function bindDynamic(){
     if (d.state) { S = d.state; renderState(); } else await loadState();
   }));
 }
+function bindExtras(){
+  document.querySelectorAll("[data-unwatch]").forEach(el => el.onclick = e => { e.stopPropagation(); guard(async () => {
+    const d = await api("unwatch", {ca: el.dataset.unwatch}); S = d.state; renderState(); toast(d.message);
+  });});
+  document.querySelectorAll("[data-alert-del]").forEach(el => el.onclick = () => guard(async () => {
+    const d = await api("alert_remove", {index: +el.dataset.alertDel}); S = d.state; renderState(); toast(d.message);
+  }));
+  const ac = $("alertClear");
+  if (ac) ac.onclick = () => guard(async () => {
+    const d = await api("alert_clear"); S = d.state; renderState(); toast(d.message);
+  });
+}
+const _bindDynamic = bindDynamic;
+bindDynamic = function(){ _bindDynamic(); bindExtras(); };
+document.querySelectorAll("[data-nav]").forEach(b => b.onclick = () => {
+  document.querySelectorAll("[data-nav]").forEach(x => x.classList.toggle("on", x === b));
+  const el = $(b.dataset.nav); if (el) el.scrollIntoView({behavior:"smooth"});
+});
+document.querySelectorAll("[data-pctcash]").forEach(b => b.onclick = () => {
+  if (!S) { toast("Open in Telegram first"); return; }
+  amount = Math.max(0.01, Math.round(S.cash * (+b.dataset.pctcash) / 100 * 100) / 100);
+  $("amtCustom").value = amount; renderBuyBtn(); toast("Size " + fmt$(amount));
+});
+$("watchBtn").onclick = () => guard(async () => {
+  if (!current) return;
+  const d = await api("watch", {ca: current.ca, chain: current.chain});
+  S = d.state; renderState(); toast(d.message); haptic();
+});
+$("alertBtn").onclick = () => guard(async () => {
+  if (!current) return;
+  const target = parseFloat($("alertTarget").value);
+  if (!(target > 0)) { toast("Enter an alert price"); return; }
+  const d = await api("alert", {ca: current.ca, chain: current.chain, target});
+  S = d.state; renderState(); toast(d.message); haptic();
+});
+$("posSort").onchange = () => renderState();
+$("feedFilter").addEventListener("input", renderFeed);
+$("feedSort").onchange = renderFeed;
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && initData && !busy) loadState().catch(()=>{});
+});
 $("caGo").onclick = () => guard(async () => { const q = $("caInput").value.trim(); if (q) await loadToken(q); });
 $("caInput").addEventListener("keydown", e => { if (e.key === "Enter") $("caGo").click(); });
 document.querySelectorAll("#amtPresets button").forEach(b => b.onclick = () => {

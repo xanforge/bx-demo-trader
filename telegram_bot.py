@@ -7938,12 +7938,63 @@ def miniapp_html():
     return page.replace("__BOT_USERNAME__", username)
 
 
+def _pair_risk(liq, mcap, vol24, buys, sells, age_h, ch1):
+    """Deterministic, explainable token risk from public pair data only.
+    Not a rug guarantee — holder/authority checks stay in bot intel."""
+    score, reasons = 0, []
+    if liq < 5000:
+        score += 35; reasons.append("liquidity under $5K")
+    elif liq < 15000:
+        score += 22; reasons.append("thin liquidity")
+    elif liq < 50000:
+        score += 10; reasons.append("modest liquidity")
+    ratio = (liq / mcap * 100) if mcap else 0
+    if mcap and ratio < 2:
+        score += 20; reasons.append("liquidity <2% of mcap")
+    elif mcap and ratio < 5:
+        score += 10; reasons.append("liquidity <5% of mcap")
+    if age_h is not None:
+        if age_h < 1:
+            score += 18; reasons.append("under 1h old")
+        elif age_h < 6:
+            score += 10; reasons.append("under 6h old")
+        elif age_h < 24:
+            score += 4; reasons.append("under 24h old")
+    total_tx = buys + sells
+    if total_tx and sells > buys * 1.5:
+        score += 12; reasons.append("sells dominating 1h")
+    if abs(ch1 or 0) > 100:
+        score += 10; reasons.append("parabolic/dumping 1h move")
+    elif abs(ch1 or 0) > 50:
+        score += 5; reasons.append("volatile 1h move")
+    if liq and vol24 / liq > 20:
+        score += 8; reasons.append("volume >20x liquidity")
+    score = min(100, score)
+    label = ("🔴 High" if score >= 55 else "🟠 Elevated" if score >= 35
+             else "🟡 Moderate" if score >= 18 else "🟢 Lower")
+    return score, label, reasons[:4]
+
+
 def _pair_payload(p):
     if not p:
         return None
     bt = p.get("baseToken") or {}
     chain = p.get("chainId") or ""
     tx = (p.get("txns") or {}).get("h1") or {}
+    liq = (p.get("liquidity") or {}).get("usd") or 0
+    mcap = p.get("marketCap") or p.get("fdv") or 0
+    vol24 = (p.get("volume") or {}).get("h24") or 0
+    buys, sells = tx.get("buys") or 0, tx.get("sells") or 0
+    created = p.get("pairCreatedAt")
+    age_h = None
+    try:
+        if created:
+            age_h = max(0.0, (time.time() * 1000 - float(created)) / 3600000)
+    except (TypeError, ValueError):
+        age_h = None
+    ch = p.get("priceChange") or {}
+    rscore, rlabel, rreasons = _pair_risk(
+        liq, mcap, vol24, buys, sells, age_h, ch.get("h1"))
     return {
         "ca": bt.get("address", ""), "symbol": bt.get("symbol", "?"),
         "name": bt.get("name", ""), "chain": chain,
@@ -7957,7 +8008,14 @@ def _pair_payload(p):
         "buys_1h": tx.get("buys") or 0, "sells_1h": tx.get("sells") or 0,
         "image": (p.get("info") or {}).get("imageUrl", ""),
         "url": p.get("url", ""),
-        "pair_created_at": p.get("pairCreatedAt"),
+        "pair_created_at": created,
+        "age_hours": round(age_h, 2) if age_h is not None else None,
+        "liq_mcap_pct": round(liq / mcap * 100, 2) if mcap else None,
+        "buy_pressure_pct": (round(buys / (buys + sells) * 100)
+                             if buys + sells else None),
+        "vol_liq_ratio": round(vol24 / liq, 2) if liq else None,
+        "risk_score": rscore, "risk_label": rlabel,
+        "risk_reasons": rreasons,
     }
 
 
@@ -7988,6 +8046,24 @@ def app_state_payload(u):
                             "active": name == u.get("active_wallet")})
     except Exception:
         wallets = []
+    eq = equity(u)
+    deployed_pct = in_pos / eq * 100 if eq else 0
+    largest_pct = (max((x["value"] for x in positions), default=0)
+                   / eq * 100 if eq else 0)
+    sl_mult = (u.get("settings") or {}).get("sl_mult", 0.5)
+    sl_loss = sum(max(0.0, x["value"] - x["avg"] * x["qty"] * sl_mult)
+                  for x in positions)
+    if not positions:
+        verdict = "🟢 No open risk"
+    elif largest_pct > 50 or deployed_pct > 90:
+        verdict = "🔴 Concentrated — one move decides the book"
+    elif largest_pct > 35 or deployed_pct > 70:
+        verdict = "🟠 Elevated — trim or let the ladder bank"
+    else:
+        verdict = "🟢 Balanced"
+    hist = [h for h in (u.get("history") or [])
+            if h.get("total_pnl") is not None]
+    wins = sum(1 for h in hist if h["total_pnl"] >= 0)
     hl_addr = None
     try:
         hl_addr = hl_address(u)
@@ -8004,6 +8080,21 @@ def app_state_payload(u):
                        "ca": w.get("ca", ""), "price": w.get("price", 0)}
                       for w in u["watchlist"].values()],
         "orders": len(u.get("orders") or []),
+        "risk": {"deployed_pct": round(deployed_pct, 1),
+                 "cash_pct": round(u["cash"] / eq * 100, 1) if eq else 0,
+                 "largest_pct": round(largest_pct, 1),
+                 "sl_loss": sl_loss, "verdict": verdict},
+        "stats": {"buys": (u.get("stats") or {}).get("buys", 0),
+                  "sells": (u.get("stats") or {}).get("sells", 0),
+                  "closed": len(hist), "wins": wins,
+                  "win_rate": round(wins / len(hist) * 100) if hist else None,
+                  "best": (u.get("stats") or {}).get("best", 0),
+                  "worst": (u.get("stats") or {}).get("worst", 0)},
+        "alerts": [{"sym": a.get("sym", "?"), "ca": a.get("ca", ""),
+                    "chain": a.get("chain", ""), "target": a.get("target"),
+                    "dir": a.get("dir", "")}
+                   for a in (u.get("price_alerts") or [])],
+        "slippage_pct": u.get("slippage_pct", 15),
         "journal": list(u.get("journal") or [])[:15],
         "wallets": wallets, "hl_address": hl_addr,
         "live_configured": live_configured(),
@@ -8171,6 +8262,79 @@ def app_api(state, payload):
                                  "be over $0 and at most $1,000,000."}
                 result = {"ok": True, "message": _app_text(msg),
                           "state": app_state_payload(u)}
+            elif action in ("watch", "unwatch"):
+                ca = str(payload.get("ca") or "").strip()
+                chain = str(payload.get("chain") or "").strip() or None
+                if not ca:
+                    return 400, {"ok": False, "error": "Pick a token first."}
+                if action == "unwatch":
+                    removed = False
+                    for key in list(u["watchlist"]):
+                        if u["watchlist"][key]["ca"].lower() == ca.lower():
+                            del u["watchlist"][key]; removed = True
+                    result = {"ok": True,
+                              "message": ("👁️ Removed from watchlist."
+                                          if removed else
+                                          "Not on your watchlist."),
+                              "state": app_state_payload(u)}
+                else:
+                    p = best_pair(ca, chain=chain)
+                    if not p:
+                        return 404, {"ok": False,
+                                     "error": "No pair found to watch."}
+                    ch_id = p["chainId"]
+                    wca = norm_ca(ch_id, p["baseToken"]["address"])
+                    u["watchlist"][pos_key(ch_id, wca)] = {
+                        "sym": p["baseToken"]["symbol"], "chain": ch_id,
+                        "ca": wca, "price": float(p["priceUsd"])}
+                    result = {"ok": True,
+                              "message": (f"👁️ Watching "
+                                          f"${p['baseToken']['symbol']} "
+                                          "— alert at ±20%."),
+                              "state": app_state_payload(u)}
+            elif action in ("alert", "alert_remove", "alert_clear"):
+                if action == "alert_clear":
+                    u["price_alerts"] = []
+                    result = {"ok": True, "message": "🔔 Alerts cleared.",
+                              "state": app_state_payload(u)}
+                elif action == "alert_remove":
+                    try:
+                        idx = int(payload.get("index"))
+                    except (TypeError, ValueError):
+                        return 400, {"ok": False, "error": "Bad alert."}
+                    alerts = u.get("price_alerts") or []
+                    if not (0 <= idx < len(alerts)):
+                        return 400, {"ok": False,
+                                     "error": "Alert already gone."}
+                    gone = alerts.pop(idx)
+                    result = {"ok": True,
+                              "message": f"🔔 Removed ${gone.get('sym')} alert.",
+                              "state": app_state_payload(u)}
+                else:
+                    ca = str(payload.get("ca") or "").strip()
+                    chain = str(payload.get("chain") or "").strip() or None
+                    try:
+                        target = parse_money(payload.get("target"))
+                    except (TypeError, ValueError):
+                        return 400, {"ok": False,
+                                     "error": "Target must be a price."}
+                    p = best_pair(ca, chain=chain) if ca else None
+                    if not p or not _finite(target) or target <= 0:
+                        return 400, {"ok": False,
+                                     "error": "Pick a token + target > $0."}
+                    price = float(p["priceUsd"])
+                    direction = "above" if target >= price else "below"
+                    u.setdefault("price_alerts", []).append({
+                        "ca": norm_ca(p["chainId"],
+                                      p["baseToken"]["address"]),
+                        "chain": p["chainId"],
+                        "sym": p["baseToken"]["symbol"],
+                        "target": target, "dir": direction})
+                    result = {"ok": True,
+                              "message": (f"🔔 Alert: "
+                                          f"${p['baseToken']['symbol']} "
+                                          f"{direction} ${target:.6g}"),
+                              "state": app_state_payload(u)}
             elif action == "setamount":
                 try:
                     amt = parse_money(payload.get("usd"))
@@ -8294,7 +8458,7 @@ def run_webhook(state):
                     + f" fees:{1 if fees_configured() else 0}"
                     + f" perps={hl_network()}:"
                     + ("1" if hl_configured() else "0")
-                    + " app:1"
+                    + " app:2"
                     + f" uptime={int(time.time()) - BOT_STARTED}s"
                     ).encode()
             self._reply(200, body)
@@ -11779,6 +11943,38 @@ def selftest():
         check("miniapp state payload carries no secret material",
               "seed" not in _payload and "cipher" not in _payload
               and "private" not in _payload)
+        _rp = _pair_payload({"chainId": "solana", "dexId": "raydium",
+            "baseToken": {"address": SOL, "symbol": "SOL", "name": "Sol"},
+            "priceUsd": "60", "marketCap": 100000, "liquidity": {"usd": 1000},
+            "volume": {"h24": 50000}, "priceChange": {"h1": 120},
+            "txns": {"h1": {"buys": 10, "sells": 40}},
+            "pairCreatedAt": int(time.time() * 1000) - 1800000})
+        check("miniapp token risk flags thin/young/sell-heavy pair",
+              _rp["risk_score"] >= 55 and "High" in _rp["risk_label"]
+              and _rp["buy_pressure_pct"] == 20
+              and _rp["age_hours"] < 1 and _rp["risk_reasons"])
+        _code, _res = app_api(_ast, {"action": "watch",
+                                     "initData": _good, "ca": SOL,
+                                     "chain": "solana"})
+        check("miniapp watch adds to watchlist",
+              _code == 200 and len(_res["state"]["watchlist"]) == 1)
+        _code, _res = app_api(_ast, {"action": "alert",
+                                     "initData": _good, "ca": SOL,
+                                     "chain": "solana", "target": 9999})
+        check("miniapp price alert set + listed in state",
+              _code == 200 and len(_res["state"]["alerts"]) == 1
+              and _res["state"]["alerts"][0]["dir"] == "above")
+        _code, _res = app_api(_ast, {"action": "alert_remove",
+                                     "initData": _good, "index": 0})
+        check("miniapp price alert removable",
+              _code == 200 and not _res["state"]["alerts"])
+        _code, _res = app_api(_ast, {"action": "unwatch",
+                                     "initData": _good, "ca": SOL})
+        check("miniapp unwatch removes",
+              _code == 200 and not _res["state"]["watchlist"])
+        check("miniapp state carries risk desk + stats",
+              "risk" in _res["state"] and "verdict" in _res["state"]["risk"]
+              and "win_rate" in _res["state"]["stats"])
         check("miniapp html loads + username injected",
               "BX Trader" in miniapp_html()
               and "__BOT_USERNAME__" not in miniapp_html())
