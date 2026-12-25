@@ -15,7 +15,9 @@ in-app watch/unwatch + price alerts, positions with sell % + sorting,
 trending/new/boosted feeds with filter/sort, watchlist, journal, demo
 balance top-up, demo/live switch, bottom navigation, 30s auto-refresh.
 Navigation: every bot sub-screen carries **⬅️ Back** (previous screen)
-beside **🏠 Menu** (straight home) — Back replays only safe view
+beside **🏠 Menu** (straight home) as the top row, in demo and live
+mode alike (demo grids are taller, so Back is never buried at the
+bottom) — Back replays only safe view
 screens, never a buy/sell/confirm action, and backing out of a
 confirmation/prompt cancels it. The Mini App has a visible Back button
 plus Telegram's native BackButton, returning to the previous section.

@@ -6926,7 +6926,12 @@ def _nav_stack(u):
 
 
 def _with_back_button(keyboard):
-    """Append [⬅️ Back] [🏠 Menu], replacing any lone Menu button.
+    """Prepend [⬅️ Back] [🏠 Menu] as the FIRST row, replacing any
+    lone Menu button. Top placement matters in demo mode: demo
+    sub-screens carry the full main-menu grid, so a Back row appended
+    at the bottom sat below ~10 rows and looked inactive/absent,
+    while the smaller live keyboards showed it immediately. Back is
+    mode-agnostic — demo and live get the same top row.
     Seed-export keyboards already carry their own Back-delete button
     and are left untouched."""
     rows = []
@@ -6937,15 +6942,8 @@ def _with_back_button(keyboard):
                 if b.get("callback_data") not in ("m:menu", "nav:back")]
         if kept:
             rows.append(kept)
-    callbacks = {b.get("callback_data")
-                 for row in rows for b in row}
-    if {"m:hub", "m:help"} <= callbacks:
-        # The full main-menu grid is already on this screen; a lone
-        # Back row is enough (no duplicate Menu button).
-        rows.append([{"text": "⬅️ Back", "callback_data": "nav:back"}])
-    else:
-        rows.append([{"text": "⬅️ Back", "callback_data": "nav:back"},
-                     {"text": "🏠 Menu", "callback_data": "m:menu"}])
+    rows.insert(0, [{"text": "⬅️ Back", "callback_data": "nav:back"},
+                    {"text": "🏠 Menu", "callback_data": "m:menu"}])
     return {"inline_keyboard": rows}
 
 
@@ -10643,13 +10641,17 @@ def selftest():
     t, k = handle(state, chat, SOL)  # bare Solana CA paste
     check("bare Solana CA -> card + buy buttons",
           "$TEST" in t and "Solana" in t
-          and k["inline_keyboard"][1][0]["callback_data"] == f"buy:1:{sol_key}"
+          and any(b.get("callback_data") == f"buy:1:{sol_key}"
+                  for row in k["inline_keyboard"] for b in row)
           and f"`{SOL}`" in t
-          and k["inline_keyboard"][0][0]["copy_text"]["text"] == SOL)
+          and any(b.get("copy_text", {}).get("text") == SOL
+                  for row in k["inline_keyboard"] for b in row)
+          and k["inline_keyboard"][0][0]["callback_data"] == "nav:back")
     t, k = handle(state, chat, EVM)  # bare EVM CA paste, auto-detect Base
     check("bare EVM CA -> auto-detect Base card",
           "Base" in t
-          and k["inline_keyboard"][1][0]["callback_data"] == f"buy:1:{evm_key}")
+          and any(b.get("callback_data") == f"buy:1:{evm_key}"
+                  for row in k["inline_keyboard"] for b in row))
     t, k = handle_callback(state, chat, f"buy:10:{sol_key}")
     u = state[str(chat)]
     check("button buy $10 Solana", "DEMO (paper) — bought $10" in t and sol_key in u["positions"])
@@ -10727,10 +10729,13 @@ def selftest():
                                     "pnl_mode": "x"}}) == "x")
     t, k = handle(state, chat, "/pnl")
     _btns = [b for row in k["inline_keyboard"] for b in row]
+    _pnld = [b for b in _btns
+             if str(b.get("callback_data", "")).startswith("pnld:")]
     check("/pnl reply has Amount/%/X select + regenerate buttons",
-          [b["callback_data"] for b in _btns[:3]]
+          [b["callback_data"] for b in _pnld[:3]]
           == ["pnld:a", "pnld:p", "pnld:x"]
-          and "✅" in _btns[1]["text"]  # default % selected
+          and "✅" in _pnld[1]["text"]  # default % selected
+          and _btns[0]["callback_data"] == "nav:back"
           and any(b["callback_data"] == "pnlregen" for b in _btns)
           and "+150.0%" in t and "$+" not in t and "2.50x" not in t)
     u.pop("pending_cards", None)
@@ -12628,9 +12633,25 @@ def selftest():
         return [(b.get("text"), b.get("callback_data"))
                 for row in _k["inline_keyboard"] for b in row]
     t, k = handle_callback(_nst, _nchat, "m:hub")
-    check("back button beside Menu on sub-screens",
-          _nav_btns(k)[-2:] == [("⬅️ Back", "nav:back"),
-                                ("🏠 Menu", "m:menu")])
+    check("back button beside Menu on sub-screens (top row)",
+          _nav_btns(k)[:2] == [("⬅️ Back", "nav:back"),
+                               ("🏠 Menu", "m:menu")])
+    # Demo mode regression: demo sub-screens carry the full main-menu
+    # grid; Back must still be present AND first (not buried under
+    # the grid as it was when appended at the bottom).
+    _dst, _dchat = {}, 42424
+    check("demo is the default mode for back regression",
+          user(_dst, _dchat)["mode"] == "demo")
+    for _scr in ("m:positions", "m:balance", "m:profile",
+                 "m:journal", "m:watchlist", "m:orders",
+                 "m:leaderboard", "hub:perps"):
+        _t, _k = handle_callback(_dst, _dchat, _scr)
+        check(f"demo {_scr} carries Back+Menu as top row",
+              _nav_btns(_k)[:2] == [("⬅️ Back", "nav:back"),
+                                    ("🏠 Menu", "m:menu")])
+    _t, _k = handle_callback(_dst, _dchat, "nav:back")
+    check("demo back tap returns to previous screen",
+          _dst[str(_dchat)]["nav_stack"][-1] == "m:leaderboard")
     handle_callback(_nst, _nchat, "hubsec:trade")
     handle_callback(_nst, _nchat, "hub:perps")
     t, k = handle_callback(_nst, _nchat, "perp:settings")
@@ -12786,8 +12807,9 @@ def selftest():
         t, k = handle(state, chat, "/app")
         check("/app command gives Mini App button",
               "Mini App" in t
-              and k["inline_keyboard"][0][0]["web_app"]["url"]
-              .endswith("/app"))
+              and any(b.get("web_app", {}).get("url", "")
+                      .endswith("/app")
+                      for row in k["inline_keyboard"] for b in row))
         check("app in command list",
               any(c["command"] == "app" for c in COMMANDS))
     finally:
