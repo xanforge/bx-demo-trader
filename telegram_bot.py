@@ -297,6 +297,7 @@ def kb(rows):
 
 MAIN_KB = kb([
     [("👤 Profile", "m:profile"), ("📊 Positions", "m:positions")],
+    [("👛 Wallets", "hub:wallets"), ("📈 Perps", "hub:perps")],
     [("💰 Balance", "m:balance"), ("🏆 Leaderboard", "m:leaderboard")],
     [("👁️ Watchlist", "m:watchlist"), ("⏳ Orders", "m:orders")],
     [("🎯 Set amount", "m:amount"), ("🏦 Adjust balance", "m:adjustbal")],
@@ -305,6 +306,44 @@ MAIN_KB = kb([
     [("📸 PnL Card", "m:pnl"), ("🔀 Mode: demo/live", "m:mode")],
     [("🧭 Hub (all features)", "m:hub"), ("❓ Help", "m:help")],
 ])
+# Live main menu: demo-only buttons (paper balance/positions/perps/
+# leaderboard/journal/PnL/presets/orders/profile) are hidden; only
+# live-relevant + shared tools remain.
+LIVE_MAIN_KB = kb([
+    [("👛 Wallets", "hub:wallets"), ("👁️ Watchlist", "m:watchlist")],
+    [("🎯 Set amount", "m:amount"), ("⛓️ Chains", "m:chains")],
+    [("🔀 Mode: demo/live", "m:mode"), ("🧭 Hub (all features)", "m:hub")],
+    [("❓ Help", "m:help")],
+])
+DEMO_ONLY_CALLBACKS = {
+    "m:profile", "m:positions", "m:balance", "m:leaderboard",
+    "m:orders", "m:adjustbal", "m:setbal", "m:setexact",
+    "m:presets", "m:journal", "m:risk", "m:pnl",
+    "hub:perps", "hub:limit", "hub:dca", "hub:copy", "hub:sniper",
+    "hub:portfolio", "hub:multiwallet", "hub:rewards", "hub:gas",
+}
+DEMO_ONLY_PREFIXES = ("perp:", "perppick:", "perpsym:", "perplong:",
+                      "perpshort:", "perpset:", "preset:", "baladd:",
+                      "bal:", "pnl:", "pnld:", "pnltgl:", "size:")
+
+
+def main_kb(u):
+    return LIVE_MAIN_KB if u.get("mode") == "live" else MAIN_KB
+
+
+def filter_keyboard(u, keyboard):
+    """In live mode, strip demo-only buttons from any keyboard."""
+    if not keyboard or u.get("mode") != "live":
+        return keyboard
+    rows = []
+    for row in keyboard.get("inline_keyboard", []):
+        kept = [b for b in row
+                if b.get("callback_data") not in DEMO_ONLY_CALLBACKS
+                and not str(b.get("callback_data", "")).startswith(
+                    DEMO_ONLY_PREFIXES)]
+        if kept:
+            rows.append(kept)
+    return {"inline_keyboard": rows} if rows else LIVE_MAIN_KB
 # One unified BX menu (Trojan + Maestro features, deduplicated):
 # Trade / Portfolio / Discover / Tools / Settings sections.
 HUB_SECTIONS = {
@@ -4064,6 +4103,7 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
     if not parts:
         return None, None
     u = user(state, chat_id)
+    MAIN_KB = main_kb(u)  # live mode hides demo-only buttons
     u["_chat_id"] = chat_id
     if name:
         u["name"] = name[:32]
@@ -4469,6 +4509,7 @@ def do_sell_cmd(u, ref, pct):
 def handle_callback(state, chat_id, data, user_id=None, username=None):
     """Inline button → (reply_text, keyboard)."""
     u = user(state, chat_id)
+    MAIN_KB = main_kb(u)  # live mode hides demo-only buttons
     _touch(u, user_id, username)
     if data.startswith("adm:"):
         return handle_admin(state, user_id, [data[4:]])
@@ -4689,7 +4730,7 @@ def auto_sell_loop(state):
                         try:
                             send(int(chat_id), f"🚨 Anti-rug exit ${sym}: liq "
                                  f"${pos.get('liq_buy',0):,.0f}→${liq:,.0f}, "
-                                 f"PnL ${pnl:+,.2f}", MAIN_KB)
+                                 f"PnL ${pnl:+,.2f}", main_kb(u))
                             flush_card(int(chat_id), u)
                         except Exception:
                             pass
@@ -4702,7 +4743,7 @@ def auto_sell_loop(state):
                         try:
                             send(int(chat_id), f"🪂 Trailing stop ${sym} "
                                  f"{u['trail_pct']:g}% from peak, "
-                                 f"PnL ${pnl:+,.2f}", MAIN_KB)
+                                 f"PnL ${pnl:+,.2f}", main_kb(u))
                             flush_card(int(chat_id), u)
                         except Exception:
                             pass
@@ -4740,7 +4781,7 @@ def auto_sell_loop(state):
                     for msg in msgs:
                         changed = True
                         try:
-                            send(int(chat_id), msg, MAIN_KB)
+                            send(int(chat_id), msg, main_kb(u))
                             flush_card(int(chat_id), u)
                         except Exception:
                             pass
@@ -4749,7 +4790,7 @@ def auto_sell_loop(state):
                     for _msg in _check_perps(u):
                         changed = True
                         try:
-                            send(int(chat_id), _msg, MAIN_KB)
+                            send(int(chat_id), _msg, main_kb(u))
                         except Exception:
                             pass
                 # Watchlist ±20% alerts (baseline resets after alert)
@@ -4764,7 +4805,7 @@ def auto_sell_loop(state):
                     if w.get("dex") and p.get("dexId") and p["dexId"] != w["dex"]:
                         try:
                             send(int(chat_id), f"🦋 Migration: ${w['sym']} "
-                                 f"{w['dex']} → {p['dexId']}", MAIN_KB)
+                                 f"{w['dex']} → {p['dexId']}", main_kb(u))
                         except Exception:
                             pass
                         w["dex"] = p["dexId"]; changed = True
@@ -4776,7 +4817,7 @@ def auto_sell_loop(state):
                             send(int(chat_id),
                                  f"👁️ ${w['sym']} [{CHAINS[w['chain']]['name']}] "
                                  f"{move * 100:+.0f}% → ${price:.6g} "
-                                 f"(watchlist alert)", MAIN_KB)
+                                 f"(watchlist alert)", main_kb(u))
                         except Exception:
                             pass
                 # Auto-scan fresh-pair alerts (~every 5m per user)
@@ -4826,7 +4867,7 @@ def auto_sell_loop(state):
                             changed = True
                             send(int(chat_id),
                                  f"⏳ DCA #{o['id']} executed "
-                                 f"({o['left']} left)\n{text}", MAIN_KB)
+                                 f"({o['left']} left)\n{text}", main_kb(u))
                             continue
                         p = best_pair(o["ca"], chain=o["chain"])
                         if not p:
@@ -4844,7 +4885,7 @@ def auto_sell_loop(state):
                                              o["usd"])
                             send(int(chat_id),
                                  f"⏳ Limit buy #{o['id']} filled @ "
-                                 f"${price:.6g}\n{text}", MAIN_KB)
+                                 f"${price:.6g}\n{text}", main_kb(u))
                         else:
                             key = resolve(u, o["ca"])
                             if key:
@@ -4856,12 +4897,12 @@ def auto_sell_loop(state):
                                      f"⏳ Limit sell #{o['id']} filled: "
                                      f"${o['sym']} {o['pct']:.0f}% @ "
                                      f"${price:.6g}, PnL ${pnl:+,.2f}",
-                                     MAIN_KB)
+                                     main_kb(u))
                                 flush_card(int(chat_id), u)
                             else:
                                 send(int(chat_id),
                                      f"⏳ Limit sell #{o['id']} expired — "
-                                     f"no ${o['sym']} position.", MAIN_KB)
+                                     f"no ${o['sym']} position.", main_kb(u))
                     except Exception:
                         continue
             if changed:
@@ -5739,7 +5780,8 @@ def process_update(state, upd):
             save_state(state)
         if text:
             try:
-                edit(chat, mid, text, keyboard)
+                edit(chat, mid, text,
+                     filter_keyboard(user(state, chat), keyboard))
             except Exception as e:
                 print("reply edit failed:", e, flush=True)
         with _lock:
@@ -5777,7 +5819,8 @@ def process_update(state, upd):
                  "try /export again.", MAIN_KB)
     elif text:
         try:
-            send(chat, text, keyboard)
+            send(chat, text,
+                 filter_keyboard(user(state, chat), keyboard))
         except Exception as e:
             print("reply send failed:", e, flush=True)
     with _lock:
@@ -7031,6 +7074,28 @@ def selftest():
               and "demo buy" not in c["description"].lower()
               for c in COMMANDS))
     t, k = handle({}, 4242, "/mode")
+    _main_btns = [(b["text"], b["callback_data"])
+                  for row in MAIN_KB["inline_keyboard"] for b in row]
+    check("main menu shows Wallets + Perps buttons",
+          ("👛 Wallets", "hub:wallets") in _main_btns
+          and ("📈 Perps", "hub:perps") in _main_btns)
+    _live_u = {"mode": "live"}
+    _live_btns = [b["callback_data"]
+                  for row in main_kb(_live_u)["inline_keyboard"]
+                  for b in row]
+    check("live main menu hides demo-only buttons",
+          "hub:wallets" in _live_btns
+          and not (set(_live_btns) & DEMO_ONLY_CALLBACKS)
+          and "hub:perps" not in _live_btns
+          and "m:balance" not in _live_btns)
+    _filtered = filter_keyboard(_live_u, MAIN_KB)
+    _f_btns = [b["callback_data"]
+               for row in _filtered["inline_keyboard"] for b in row]
+    check("live keyboard filter strips demo-only, keeps shared",
+          "hub:wallets" in _f_btns and "m:watchlist" in _f_btns
+          and not (set(_f_btns) & DEMO_ONLY_CALLBACKS))
+    check("demo keyboard untouched by filter",
+          filter_keyboard({"mode": "demo"}, MAIN_KB) == MAIN_KB)
     check("mode view: two-mode framing + honest readiness",
           "two modes" in t and "DEMO (paper)" in t
           and "not ready" not in t
