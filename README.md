@@ -258,7 +258,7 @@ host dashboard (never chat/repo), fund a fresh wallet with a small
 amount, test a tiny trade, arrange master-key backup/KMS and an
 independent audit; losing the master key loses the wallet.
 
-## Live perps (Hyperliquid) + ephemeral seed export 2026-12-25
+## Live perps (Hyperliquid) + ephemeral phrase export 2026-12-25
 Live perps venue: Hyperliquid L1 phantom-agent EIP-712 signing
 (keccak/msgpack/secp256k1 implemented in-bot; signature verified
 byte-identical to the official Python SDK for a fixture action).
@@ -271,11 +271,17 @@ Caps `BX_HL_MAX_NOTIONAL_USD` (default 100, hard 1000) and
 `CONFIRM PERP` → price-drift/account re-check → updateLeverage →
 order; venue statuses reported verbatim, no fake fills.
 `/perps long BTC 10 3x [tp%] [sl%]`, `/perps close BTC [pct]`.
-HL key is HMAC-derived from the encrypted wallet seed server-side;
-deposit USDC to the HL address shown in Wallets.
-Seed export: plaintext (Solana base58 private key + seed hex +
-HL/EVM private key) only after warnings + typed `EXPORT SEED` then
-`SHOW SEED`, private chat only, rate-limited, and the message
+New wallets are 24-word BIP39 recovery-phrase wallets: Solana
+m/44'/501'/0'/0' (Phantom/Solflare default) and Hyperliquid/EVM
+m/44'/60'/0'/0/0 both derive from the phrase, so importing the
+phrase into Phantom/Solflare links the same wallet. The phrase is
+stored only as AES-256-GCM ciphertext. Legacy pre-phrase wallets
+keep their HMAC-derived HL key and export the base58 private key
+(no phrase exists for them; create a new wallet + transfer to get
+one). Deposit USDC to the HL address shown in Wallets.
+Phrase export: the 24 words (tap-to-copy + numbered list, no hex
+seed) only after warnings + ✅ buttons, private chat only,
+rate-limited, and the message
 auto-deletes after `BX_SEED_EXPORT_TTL` seconds (default 60), on
 ⬅️ Back, or on the next message/tap. Deletion cannot undo copies.
 Selftest: `python3 telegram_bot.py --selftest` (322/322, 2026-12-25).
@@ -316,7 +322,7 @@ mocked RPC/Jupiter/deBridge/Hyperliquid; no real funds moved).
 ## Button confirmations 2026-12-25
 All typed confirmations removed. Every gated action now confirms via
 inline buttons: ✅ Confirm LIVE, ✅ Generate wallet, ✅ I understand /
-✅ Show seed (export), ✅ Confirm trade, ✅ Confirm perp,
+✅ Show phrase (export), ✅ Confirm trade, ✅ Confirm perp,
 ✅ Confirm withdraw, ✅ Confirm bridge, ✅ Confirm order,
 ✅ Confirm copy — each with ✖️ Cancel. Typing the old phrases no
 longer confirms (bot re-shows the buttons); stale/used confirm
@@ -324,12 +330,12 @@ buttons refuse safely. Selftest 348/348.
 
 ## Tap-to-copy code formatting + copy buttons 2026-12-25
 CAs, pair addresses, wallet/HL addresses, signatures, bridge
-recipient/order, copy targets, and seed-export private keys/seed
+recipient/order, copy targets, and the exported recovery phrase
 render in Telegram `<code>` formatting (tap to copy; HTML-escaped,
 plain-text fallback if Telegram rejects formatting). Inline
 `copy_text` buttons added: 📋 Copy CA on token cards, copy
 Solana/HL address in Wallets + on wallet generation, and copy
-private key / seed / HL key / addresses on the ephemeral seed
+recovery phrase / addresses on the ephemeral phrase
 export (buttons die with the auto-deleted message).
 Selftest 349/349.
 

@@ -3638,9 +3638,204 @@ def wallet_decrypt_seed(record, chat_id, master=None):
         return None
 
 
+
+# ---------- BIP39 mnemonic wallets (v2) ----------
+# New wallets are generated from a 24-word BIP39 phrase (256-bit
+# entropy). Solana key: SLIP-0010 Ed25519 m/44'/501'/0'/0' (the
+# Phantom/Solflare default), Hyperliquid/EVM key: BIP32 secp256k1
+# m/44'/60'/0'/0/0 — so importing the phrase into Phantom/Solflare
+# (Solana) or an EVM wallet reproduces the same addresses. The phrase
+# itself is stored ONLY as AES-256-GCM ciphertext (separate salt/nonce,
+# AAD bx-wallet-mnemonic-v2); the derived Solana seed keeps the v1
+# record shape so every signer path is unchanged. Legacy v1 wallets
+# (random seed, no phrase exists) keep working; their export shows the
+# base58 private key and says plainly that no phrase exists.
+
+_BIP39_WORDS = None
+SOLANA_DERIVATION = "m/44'/501'/0'/0'"
+EVM_DERIVATION = "m/44'/60'/0'/0/0"
+
+
+def _bip39_words():
+    global _BIP39_WORDS
+    if _BIP39_WORDS is None:
+        try:
+            with open(os.path.join(HERE, "bip39_english.txt")) as f:
+                words = [w.strip() for w in f if w.strip()]
+        except OSError:
+            words = []
+        _BIP39_WORDS = words if len(words) == 2048 else []
+    return _BIP39_WORDS
+
+
+def bip39_mnemonic_from_entropy(entropy):
+    """Entropy bytes (16/20/24/28/32) -> BIP39 phrase or None."""
+    import hashlib as _hl
+    words = _bip39_words()
+    if not words or len(entropy) not in (16, 20, 24, 28, 32):
+        return None
+    cs_bits = len(entropy) * 8 // 32
+    checksum = _hl.sha256(entropy).digest()[0] >> (8 - cs_bits)
+    bits = (int.from_bytes(entropy, "big") << cs_bits) | checksum
+    total = len(entropy) * 8 + cs_bits
+    return " ".join(words[(bits >> (total - 11 * (i + 1))) & 0x7FF]
+                    for i in range(total // 11))
+
+
+def bip39_validate(mnemonic):
+    """True only for a 12/15/18/21/24-word phrase with valid checksum."""
+    import hashlib as _hl
+    words = _bip39_words()
+    parts = (mnemonic or "").strip().lower().split()
+    if not words or len(parts) not in (12, 15, 18, 21, 24):
+        return False
+    try:
+        bits = 0
+        for w in parts:
+            bits = (bits << 11) | words.index(w)
+    except ValueError:
+        return False
+    total = len(parts) * 11
+    cs_bits = total // 33
+    ent_bits = total - cs_bits
+    entropy = (bits >> cs_bits).to_bytes(ent_bits // 8, "big")
+    expect = _hl.sha256(entropy).digest()[0] >> (8 - cs_bits)
+    return (bits & ((1 << cs_bits) - 1)) == expect
+
+
+def _bip39_seed64(mnemonic):
+    import hashlib as _hl
+    import unicodedata as _ud
+    phrase = _ud.normalize("NFKD", " ".join(mnemonic.strip().lower().split()))
+    return _hl.pbkdf2_hmac("sha512", phrase.encode(),
+                           _ud.normalize("NFKD", "mnemonic").encode(),
+                           2048, dklen=64)
+
+
+def _slip10_ed25519(seed64, path):
+    """SLIP-0010 hardened-only Ed25519 derivation -> 32-byte key."""
+    import hashlib as _hl
+    import hmac as _hmac
+    digest = _hmac.new(b"ed25519 seed", seed64, _hl.sha512).digest()
+    key, chain = digest[:32], digest[32:]
+    for index in path:
+        digest = _hmac.new(chain, b"\x00" + key
+                           + (index | 0x80000000).to_bytes(4, "big"),
+                           _hl.sha512).digest()
+        key, chain = digest[:32], digest[32:]
+    return key
+
+
+def solana_seed_from_mnemonic(mnemonic):
+    if not bip39_validate(mnemonic):
+        return None
+    return _slip10_ed25519(_bip39_seed64(mnemonic), (44, 501, 0, 0))
+
+
+def _bip32_secp256k1(seed64, path):
+    """BIP32 CKDpriv for secp256k1. path = [(index, hardened), ...]."""
+    import hashlib as _hl
+    import hmac as _hmac
+    digest = _hmac.new(b"Bitcoin seed", seed64, _hl.sha512).digest()
+    key = int.from_bytes(digest[:32], "big")
+    chain = digest[32:]
+    for index, hardened in path:
+        if hardened:
+            data = b"\x00" + key.to_bytes(32, "big") \
+                + (index | 0x80000000).to_bytes(4, "big")
+        else:
+            x, y = _secp_mul(key)
+            data = (b"\x03" if y & 1 else b"\x02") \
+                + x.to_bytes(32, "big") + index.to_bytes(4, "big")
+        digest = _hmac.new(chain, data, _hl.sha512).digest()
+        key = (key + int.from_bytes(digest[:32], "big")) % _SECP_N
+        chain = digest[32:]
+        if not key:
+            return None
+    return key
+
+
+def evm_priv_from_mnemonic(mnemonic):
+    if not bip39_validate(mnemonic):
+        return None
+    return _bip32_secp256k1(_bip39_seed64(mnemonic),
+                            [(44, True), (60, True), (0, True),
+                             (0, False), (0, False)])
+
+
+def wallet_encrypt_mnemonic_wallet(mnemonic, chat_id, master=None):
+    """Phrase -> v2 wallet record (ciphertexts only) or None."""
+    import base64
+    import secrets as _secrets
+    phrase = " ".join((mnemonic or "").strip().lower().split())
+    seed = solana_seed_from_mnemonic(phrase)
+    evm_priv = evm_priv_from_mnemonic(phrase)
+    master = master or _wallet_master_key()
+    crypto = _wallet_crypto()
+    if not seed or not evm_priv or not master or not crypto:
+        return None
+    record = wallet_encrypt_seed(seed, chat_id, master=master)
+    seed = None
+    if not record:
+        return None
+    AESGCM, _, _, _ = crypto
+    salt, nonce = _secrets.token_bytes(16), _secrets.token_bytes(12)
+    key = _wallet_derive_key(master, salt, chat_id)
+    ct = AESGCM(key).encrypt(nonce, phrase.encode(),
+                             b"bx-wallet-mnemonic-v2")
+    record.update({
+        "version": 2, "kind": "bip39",
+        "derivation": SOLANA_DERIVATION,
+        "evm_derivation": EVM_DERIVATION,
+        "mnemonic_salt": base64.b64encode(salt).decode(),
+        "mnemonic_nonce": base64.b64encode(nonce).decode(),
+        "mnemonic_ciphertext": base64.b64encode(ct).decode(),
+        "hl_address": _hl_address_from_priv(evm_priv)})
+    return record
+
+
+def wallet_decrypt_mnemonic(record, chat_id, master=None):
+    """Server-side only, for ephemeral export. Phrase or None (legacy
+    v1 wallets have no phrase and return None)."""
+    import base64
+    master = master or _wallet_master_key()
+    crypto = _wallet_crypto()
+    if not master or not crypto or not record \
+            or not record.get("mnemonic_ciphertext"):
+        return None
+    AESGCM, _, _, _ = crypto
+    try:
+        key = _wallet_derive_key(
+            master, base64.b64decode(record["mnemonic_salt"]), chat_id)
+        phrase = AESGCM(key).decrypt(
+            base64.b64decode(record["mnemonic_nonce"]),
+            base64.b64decode(record["mnemonic_ciphertext"]),
+            b"bx-wallet-mnemonic-v2").decode()
+        return phrase if bip39_validate(phrase) else None
+    except Exception:
+        return None
+
+
+def _hl_priv_for_record(record, chat_id):
+    """HL/EVM private key int for a wallet record: BIP39-derived for
+    v2 phrase wallets, legacy HMAC derivation for v1. Server-side
+    only; never logged or sent."""
+    phrase = wallet_decrypt_mnemonic(record, chat_id)
+    if phrase:
+        priv = evm_priv_from_mnemonic(phrase)
+        phrase = None
+        return priv
+    seed = wallet_decrypt_seed(record, chat_id)
+    if not seed:
+        return None
+    priv = _hl_priv_from_seed(seed)
+    seed = None
+    return priv
+
+
 WALLET_KB = kb([
     [("🔐 Generate wallet…", "wallet:generate"),
-     ("📤 Export seed…", "wallet:export")],
+     ("📤 Export phrase…", "wallet:export")],
     [("🔀 Mode: demo/live", "m:mode"), ("🧭 Hub", "m:hub")],
     [("⬅️ Menu", "m:menu")],
 ])
@@ -3655,8 +3850,15 @@ def wallets_view(u):
         lines.append(f"Active wallet ({u.get('active_wallet', 'main')}) "
                      f"[{w['chain']}] (tap to copy):\n"
                      + code(w["address"]) + "\n"
-                     "Seed stored encrypted at rest (AES-256-GCM, "
-                     "per-user salt). It is never shown in chat.")
+                     + ("24-word recovery phrase wallet — phrase stored "
+                      "encrypted at rest, export is ephemeral with "
+                      "auto-delete. Import the phrase into "
+                      "Phantom/Solflare to link this wallet."
+                      if w.get("kind") == "bip39" else
+                      "Legacy wallet (created before phrase wallets): "
+                      "no recovery phrase exists for it. Export shows "
+                      "the private key; create a new wallet to get a "
+                      "24-word phrase."))
         _hl_addr = hl_address(u)
         if _hl_addr:
             lines.append(
@@ -3719,24 +3921,27 @@ def wallet_generate_start(u, name="main"):
                 ), WALLET_KB
     u["pending_input"] = "wallet_generate"
     return (f"🔐 Generate wallet '{name}'?\n"
-            "A new seed will be generated server-side and stored only "
-            "encrypted (AES-256-GCM, per-user salt, master key in "
-            "server env). You will see only the public address — the "
-            "seed is never shown in chat, and export needs the secure "
-            "route (not Telegram).\n"
-            "⚠️ If the server master key is lost, the wallet cannot "
-            "be recovered — fund only a small test amount first.\n"
+            "A new 24-word BIP39 recovery phrase will be generated "
+            "server-side and stored only encrypted (AES-256-GCM, "
+            "per-user salt, master key in server env). The Solana "
+            "address (m/44'/501'/0'/0') and Hyperliquid/EVM address "
+            "(m/44'/60'/0'/0/0) both derive from that phrase, so "
+            "importing it into Phantom/Solflare links the same "
+            "wallet. You will see only the public address now — "
+            "export the phrase from Wallets (ephemeral, auto-delete) "
+            "and store it offline.\n"
+            "⚠️ Anyone with the phrase controls the funds. Fund only "
+            "a small test amount until you have exported and saved "
+            "the phrase.\n"
             "Tap ✅ Generate wallet below, or ✖️ Cancel."), confirm_kb("generate", "Generate wallet")
 
 
 def wallet_generate_confirm(u, chat_id):
     import secrets as _secrets
-    _seed = _secrets.token_bytes(32)
-    record = wallet_encrypt_seed(_seed, chat_id)
-    if record:
-        record["hl_address"] = _hl_address_from_priv(
-            _hl_priv_from_seed(_seed))
-    _seed = None
+    _phrase = bip39_mnemonic_from_entropy(_secrets.token_bytes(32))
+    record = wallet_encrypt_mnemonic_wallet(_phrase, chat_id) \
+        if _phrase else None
+    _phrase = None
     if not record:
         return ("⛔ Wallet generation refused: encryption not "
                 "configured. Nothing was created."), WALLET_KB
@@ -3751,13 +3956,16 @@ def wallet_generate_confirm(u, chat_id):
     return (f"🔐 Wallet '{name}' generated · {mode_label(u)}\n"
             f"Address [{record['chain']}] (tap to copy):\n"
             + code(record["address"]) + "\n"
-            "Seed stored encrypted at rest; export is ephemeral "
-            "with auto-delete.\n"
+            "24-word recovery phrase stored encrypted at rest. "
+            "Export it now (Wallets → Export phrase, ephemeral "
+            "with auto-delete) and save it offline — importing "
+            "that phrase into Phantom/Solflare links this exact "
+            "wallet.\n"
             "Next: fund this address with a small amount of SOL, "
             "paste a Solana CA, and confirm the trade with the "
             "✅ Confirm trade button.\n"
-            "⚠️ Start small: if the server master key is lost, the "
-            "wallet cannot be recovered."), kb([
+            "⚠️ Start small until the phrase is saved offline: "
+            "anyone with it controls the funds."), kb([
                 [copy_btn("Copy address", record["address"])],
                 [("👛 Wallets", "hub:wallets"), ("⬅️ Menu", "m:menu")],
             ])
@@ -3828,16 +4036,16 @@ def wallet_export_view(u):
         return ("📤 No wallet to export. Generate one in live mode "
                 "first (Wallets)."), WALLET_KB
     if u.get("_chat_type") not in (None, "private"):
-        return ("⛔ Seed export is private-chat only. Open the bot "
+        return ("⛔ Phrase export is private-chat only. Open the bot "
                 "directly — never export in a group."), WALLET_KB
     last = u.get("seed_export_last") or 0
     if time.time() - last < 300:
-        return ("⏳ Seed export rate-limited: wait "
+        return ("⏳ Phrase export rate-limited: wait "
                 f"{int(300 - (time.time() - last))}s before exporting "
                 "again."), WALLET_KB
     u["pending_input"] = "wallet_export"
-    return ("📤 Export seed — step 1 of 2\n"
-            "⚠️⚠️ Anyone with this seed/private key controls ALL "
+    return ("📤 Export recovery phrase — step 1 of 2\n"
+            "⚠️⚠️ Anyone with this phrase/private key controls ALL "
             "funds in the wallet. BX Trader will never ask for it "
             "back; anyone asking is scamming you.\n"
             "• Private chat only. No screenshots, no cloud backup, "
@@ -3852,21 +4060,56 @@ def wallet_export_view(u):
 
 def wallet_export_confirm(u):
     u["pending_input"] = "wallet_export_show"
-    return ("📤 Export seed — step 2 of 2\n"
+    return ("📤 Export recovery phrase — step 2 of 2\n"
             "⚠️ Final warning: the next message contains plaintext "
             "keys. Make sure nobody can see your screen and screen "
             "recording/sharing is off.\n"
             f"It auto-deletes in {seed_export_ttl()}s / on Back / "
             "on your next action.\n"
-            "Tap ✅ Show seed below, or ✖️ Cancel."), confirm_kb("export2", "Show seed")
+            "Tap ✅ Show phrase below, or ✖️ Cancel."), confirm_kb("export2", "Show phrase")
 
 
 def wallet_export_show(u, chat_id):
     """Returns marker-prefixed ephemeral text; process_update sends it
-    and schedules deletion. Seed is never stored/logged in state."""
+    and schedules deletion. Phrase/keys never stored/logged in state.
+    v2 phrase wallets export the 24-word BIP39 phrase (no hex seed);
+    legacy v1 wallets have no phrase and export the base58 private
+    key with a plain migration note."""
     if u.get("_chat_type") not in (None, "private"):
-        return ("⛔ Seed export is private-chat only."), WALLET_KB
-    seed = wallet_decrypt_seed(u.get("wallet"), chat_id)
+        return ("⛔ Phrase export is private-chat only."), WALLET_KB
+    record = u.get("wallet") or {}
+    phrase = wallet_decrypt_mnemonic(record, chat_id)
+    hl_priv = _hl_priv_for_record(record, chat_id)
+    hl_addr = _hl_address_from_priv(hl_priv) if hl_priv else None
+    if phrase:
+        numbered = "\n".join(
+            f"{i + 1}. {w}" for i, w in enumerate(phrase.split()))
+        text = (
+            "🔐 RECOVERY PHRASE — SAVE OFFLINE, THEN DELETE\n"
+            f"⏱️ Auto-deletes in {seed_export_ttl()}s, on ⬅️ Back, or "
+            "on your next message/tap.\n"
+            "⚠️ Anyone with these 24 words controls the funds. "
+            "Never share, screenshot, or paste them into websites. "
+            "Import them into Phantom/Solflare to link this wallet "
+            "(Solana m/44'/501'/0'/0', EVM m/44'/60'/0'/0/0).\n\n"
+            f"Recovery phrase (tap to copy):\n{code(phrase)}\n\n"
+            f"{numbered}\n\n"
+            f"Solana address:\n{code(record['address'])}\n\n"
+            + (f"Hyperliquid/EVM address:\n{code(hl_addr)}\n\n"
+               if hl_addr else "")
+            + "Tap ⬅️ Back — delete now when saved.")
+        export_kb = kb([
+            [copy_btn("Copy recovery phrase", phrase)],
+            [copy_btn("Copy Solana address", record["address"])]
+            + ([copy_btn("Copy HL address", hl_addr)] if hl_addr else []),
+            [("⬅️ Back — delete now", "seed:delete")],
+            [("👛 Wallets", "hub:wallets"), ("⬅️ Menu", "m:menu")],
+        ])
+        phrase = None
+        hl_priv = None
+        u["seed_export_last"] = int(time.time())
+        return "\x00SEED\x00" + text, export_kb
+    seed = wallet_decrypt_seed(record, chat_id)
     if not seed:
         return ("⛔ Export failed: wallet could not be decrypted "
                 "server-side. Nothing shown."), WALLET_KB
@@ -3874,38 +4117,37 @@ def wallet_export_show(u, chat_id):
     _, _, _, Ed = crypto
     pub = Ed.from_private_bytes(seed).public_key().public_bytes_raw()
     sol_priv_b58 = _b58encode(seed + pub)
-    hl_priv = _hl_priv_from_seed(seed)
+    seed = None
     text = (
-        "🔐 PLAINTEXT WALLET EXPORT — DELETE AFTER SAVING OFFLINE\n"
+        "🔐 LEGACY WALLET EXPORT — DELETE AFTER SAVING OFFLINE\n"
         f"⏱️ Auto-deletes in {seed_export_ttl()}s, on ⬅️ Back, or "
         "on your next message/tap.\n"
-        "⚠️ Anyone with these keys controls the funds. Never share, "
-        "screenshot, or paste them into websites.\n\n"
+        "⚠️ This wallet was created before phrase wallets, so no "
+        "recovery phrase exists for it — a phrase cannot be made "
+        "for an existing address. Import the private key below "
+        "into Phantom/Solflare to link it, or create a new wallet "
+        "in BX Trader (24-word phrase) and transfer funds to it.\n\n"
         "Tap any code block to copy, or use the 📋 buttons.\n\n"
-        f"Solana address:\n{code(u['wallet']['address'])}\n\n"
-        f"Solana private key (base58, Phantom/Solflare import):\n"
+        f"Solana address:\n{code(record['address'])}\n\n"
+        "Solana private key (base58, Phantom/Solflare import):\n"
         f"{code(sol_priv_b58)}\n\n"
-        f"Seed (hex):\n{code(seed.hex())}\n\n"
-        f"Hyperliquid/EVM address:\n"
-        f"{code(_hl_address_from_priv(hl_priv))}\n\n"
-        f"Hyperliquid/EVM private key (hex):\n"
-        f"{code('0x' + hl_priv.to_bytes(32, 'big').hex())}\n\n"
-        "Tap ⬅️ Back — delete now when saved.")
+        + (f"Hyperliquid/EVM address:\n{code(hl_addr)}\n\n"
+           f"Hyperliquid/EVM private key:\n"
+           f"{code('0x' + hl_priv.to_bytes(32, 'big').hex())}\n\n"
+           if hl_addr and hl_priv else "")
+        + "Tap ⬅️ Back — delete now when saved.")
     export_kb = kb([
         [copy_btn("Copy Solana private key", sol_priv_b58)],
-        [copy_btn("Copy seed (hex)", seed.hex()),
-         copy_btn("Copy HL private key",
-                  "0x" + hl_priv.to_bytes(32, "big").hex())],
-        [copy_btn("Copy Solana address", u["wallet"]["address"]),
-         copy_btn("Copy HL address", _hl_address_from_priv(hl_priv))],
+        [copy_btn("Copy Solana address", record["address"])]
+        + ([copy_btn("Copy HL private key",
+                     "0x" + hl_priv.to_bytes(32, "big").hex())]
+           if hl_priv else []),
         [("⬅️ Back — delete now", "seed:delete")],
         [("👛 Wallets", "hub:wallets"), ("⬅️ Menu", "m:menu")],
     ])
-    seed = None
     hl_priv = None
     u["seed_export_last"] = int(time.time())
     return "\x00SEED\x00" + text, export_kb
-
 
 
 # ---------- Live spot signer (Solana via Jupiter, server-side) ----------
@@ -4458,11 +4700,11 @@ def hl_address(u, chat_id=None):
         return None
     if w.get("hl_address"):
         return w["hl_address"]
-    seed = wallet_decrypt_seed(w, chat_id or u.get("_chat_id", 0))
-    if not seed:
+    priv = _hl_priv_for_record(w, chat_id or u.get("_chat_id", 0))
+    if not priv:
         return None
-    addr = _hl_address_from_priv(_hl_priv_from_seed(seed))
-    seed = None
+    addr = _hl_address_from_priv(priv)
+    priv = None
     w["hl_address"] = addr
     return addr
 
@@ -4571,11 +4813,9 @@ def _hl_sign_action(priv, action, nonce):
 def _hl_exchange(u, chat_id, action):
     """Sign + POST one L1 action. Returns venue JSON. Raises on
     transport failure; caller reports, never fakes a fill."""
-    seed = wallet_decrypt_seed(u.get("wallet"), chat_id)
-    if not seed:
+    priv = _hl_priv_for_record(u.get("wallet"), chat_id)
+    if not priv:
         raise RuntimeError("wallet could not be decrypted server-side")
-    priv = _hl_priv_from_seed(seed)
-    seed = None
     nonce = int(time.time() * 1000)
     payload = {"action": action, "nonce": nonce,
                "signature": _hl_sign_action(priv, action, nonce)}
@@ -5339,7 +5579,7 @@ def multiwallet_view(u):
     lines.append("/wallet new <name> — generate another (live, ✅ "
                  "Generate wallet button)\n/wallet switch <name> — make active"
                  "\n/wallet list — this view · /wallet export — "
-                 "ephemeral seed export of active wallet\n"
+                 "ephemeral recovery-phrase export of active wallet\n"
                  "All live features (spot/perps/withdraw/bridge/"
                  "limit/DCA/copy) use the active wallet.")
     return "\n".join(lines), WALLET_KB
@@ -8910,8 +9150,8 @@ def restore_payload(u, data):
 def parse_import_secret(text):
     """Imported Solana secret -> 32-byte seed or None. Accepts hex
     seed (64 hex), base58 private key (64B) / seed (32B), JSON byte
-    array (Solana CLI). Mnemonics are refused: derivation paths vary
-    and a wrong path silently imports the wrong wallet."""
+    array (Solana CLI). Mnemonic phrases are handled separately by
+    parse_import_mnemonic (standard Phantom/Solflare path)."""
     s = (text or "").strip()
     if not s or len(s.split()) > 1 and not s.startswith("["):
         return None
@@ -8931,6 +9171,14 @@ def parse_import_secret(text):
     if len(raw) == 64:
         return raw[:32]
     return None
+
+
+def parse_import_mnemonic(text):
+    """Valid BIP39 phrase (12-24 words, checksum ok) -> normalized
+    phrase, else None. Derivation is the standard Phantom/Solflare
+    Solana path m/44'/501'/0'/0' + EVM m/44'/60'/0'/0/0."""
+    phrase = " ".join((text or "").strip().lower().split())
+    return phrase if bip39_validate(phrase) else None
 
 
 def create_import_link(state, chat_id, name="imported"):
@@ -8965,23 +9213,29 @@ def import_wallet(state, token, secret_text):
             return False, "Import link expired. Request a new one in the bot."
         if mode_of(u) != "live":
             return False, "Switch the bot to live mode first, then retry."
-        seed = parse_import_secret(secret_text)
-        if not seed:
-            return False, ("Could not parse that secret. Use a base58 "
-                           "private key, 64-char hex seed, or JSON byte "
-                           "array. Seed phrases are not accepted.")
+        phrase = parse_import_mnemonic(secret_text)
+        seed = None if phrase else parse_import_secret(secret_text)
+        if not phrase and not seed:
+            return False, ("Could not parse that secret. Use a "
+                           "12-24 word recovery phrase, a base58 "
+                           "private key, or a JSON byte array.")
         wallets = wallets_map(u)
         name = rec.get("name") or "imported"
         if name in wallets:
             return False, f"A wallet named '{name}' already exists."
         if len(wallets) >= max_wallets():
             return False, "Wallet limit reached."
-        record = wallet_encrypt_seed(seed, chat_id)
+        if phrase:
+            record = wallet_encrypt_mnemonic_wallet(phrase, chat_id)
+            phrase = None
+        else:
+            record = wallet_encrypt_seed(seed, chat_id)
+            if record:
+                record["hl_address"] = _hl_address_from_priv(
+                    _hl_priv_from_seed(seed))
+            seed = None
         if record:
-            record["hl_address"] = _hl_address_from_priv(
-                _hl_priv_from_seed(seed))
             record["imported"] = True
-        seed = None
         if not record:
             return False, "Server encryption not configured. Nothing imported."
         wallets[name] = record
@@ -9719,9 +9973,10 @@ def handle_improvements(state, chat_id, cmd, args, raw_text):
                 "Open this one-time link (10 min, single use) and "
                 "paste the private key THERE — never in chat:\n"
                 + link
-                + "\nAccepts base58 private key, hex seed, or JSON "
-                  "byte array. Seed phrases are refused (derivation "
-                  "paths vary). The key is encrypted server-side "
+                + "\nAccepts a 12-24 word recovery phrase (standard "
+                  "Phantom/Solflare derivation), base58 private key, "
+                  "or JSON byte array. The secret is encrypted "
+                  "server-side "
                   "immediately; check the page domain is this bot's "
                   "own host before pasting."), WALLET_KB
     if cmd == "/alertprice":
@@ -9776,7 +10031,7 @@ def handle_improvements(state, chat_id, cmd, args, raw_text):
                   "imported wallet at your instruction; crypto is "
                   "volatile and leveraged perps can liquidate margin. "
                   "Nothing here is financial advice. You control your "
-                  "keys via seed export; losing the server master key "
+                  "keys via phrase export; losing the server master key "
                   "or your exported seed can lose funds — back both "
                   "up offline.\n"
                 "Privacy: chat id, settings, demo book and encrypted "
@@ -10050,17 +10305,18 @@ IMPORT_PAGE = """<!doctype html><html><head><meta charset="utf-8">
 <body style="font-family:sans-serif;background:#0b0f1a;color:#eee;
 padding:24px;max-width:560px;margin:auto">
 <h2>👛 BX Trader secure wallet import</h2>
-<p>One-time link, expires in 10 minutes. Paste your Solana private
-key (base58), hex seed, or JSON byte array. It is sent over HTTPS to
+<p>One-time link, expires in 10 minutes. Paste your 12-24 word
+recovery phrase, Solana private key (base58), or JSON byte array.
+It is sent over HTTPS to
 this bot's server and encrypted immediately — never logged, never
-shown in Telegram chat. Seed phrases are refused.</p>
+shown in Telegram chat. Recovery phrases use the standard Phantom/Solflare derivation.</p>
 <p><b>Check this page's domain is the bot's own host before pasting.
 Anyone with your key controls the funds.</b></p>
 <form method="post" action="/import" autocomplete="off">
 <input type="hidden" name="t" id="t">
 <textarea name="secret" rows="4" style="width:100%" required
  autocomplete="off" autocapitalize="off" spellcheck="false"
- placeholder="Private key / hex seed / [1,2,3,...]"></textarea>
+ placeholder="Recovery phrase / private key / [1,2,3,...]"></textarea>
 <br><br><button type="submit" style="padding:12px 24px">
 Import wallet</button></form>
 <script>document.getElementById('t').value=
@@ -11323,33 +11579,51 @@ def selftest():
                   and _b64.b64encode(_seed_back).decode()
                   not in json.dumps(_st10))
             t, k = handle(_st10, _chat10, "/wallet export")
-            check("seed export step 1 warns, delivers nothing",
+            check("phrase export step 1 warns, delivers nothing",
                   "step 1 of 2" in t and "auto-deletes" in t
                   and _seed_back.hex() not in t)
             t, k = handle_callback(_st10, _chat10, "confirm:export1")
-            check("seed export step 2 final warning, delivers nothing",
-                  "step 2 of 2" in t and "Show seed" in t
+            check("phrase export step 2 final warning, delivers nothing",
+                  "step 2 of 2" in t and "Show phrase" in t
                   and _seed_back.hex() not in t)
             t, k = handle_callback(_st10, _chat10, "confirm:export2")
-            check("seed export ephemeral plaintext + warnings + back",
+            _phrase_back = wallet_decrypt_mnemonic(_w, _chat10)
+            check("generated wallet is BIP39 v2, phrase decrypts, "
+                  "derives same seed/address",
+                  _w.get("kind") == "bip39" and _phrase_back
+                  and len(_phrase_back.split()) == 24
+                  and solana_seed_from_mnemonic(_phrase_back)
+                  == _seed_back
+                  and _phrase_back not in json.dumps(_st10))
+            check("phrase export ephemeral + warnings + back, no hex",
                   t.startswith("\x00SEED\x00")
-                  and _seed_back.hex() in t
+                  and _phrase_back in t
+                  and _seed_back.hex() not in t
+                  and "Seed (hex)" not in t
                   and "Auto-deletes" in t
-                  and "Anyone with these keys" in t
+                  and "Anyone with these 24 words" in t
                   and any(b.get("callback_data") == "seed:delete"
                           for row in k["inline_keyboard"] for b in row)
-                  and _seed_back.hex() not in json.dumps(_st10)
-                  and f"`{_seed_back.hex()}`" in t
+                  and _phrase_back not in json.dumps(_st10)
+                  and f"`{_phrase_back}`" in t
                   and any((b.get("copy_text") or {}).get("text")
-                          == _seed_back.hex()
+                          == _phrase_back
                           for row in k["inline_keyboard"] for b in row))
+            _legacy_u = {"mode": "live", "_chat_type": "private",
+                         "wallet": wallet_encrypt_seed(
+                             bytes(range(32, 64)), _chat10)}
+            _lt, _lk = wallet_export_show(_legacy_u, _chat10)
+            check("legacy wallet export: private key, no phrase/hex seed",
+                  "LEGACY WALLET EXPORT" in _lt
+                  and "no recovery phrase exists" in _lt
+                  and bytes(range(32, 64)).hex() not in _lt)
             t, k = handle(_st10, _chat10, "/wallet export")
-            check("seed export rate-limited after export",
+            check("phrase export rate-limited after export",
                   "rate-limited" in t)
             _u10["seed_export_last"] = 0
             _u10["_chat_type"] = "group"
             t, k = handle(_st10, _chat10, "/wallet export")
-            check("seed export refused in group chat",
+            check("phrase export refused in group chat",
                   "private-chat only" in t)
             _u10["_chat_type"] = "private"
             _deleted = []
@@ -11589,7 +11863,7 @@ def selftest():
                 check("HL close executes reduce-only IOC",
                       "venue status: ok" in t
                       and _ex2[-1]["action"]["orders"][0]["r"] is True)
-                _btns = [b["callback_data"] for row in
+                _btns = [b.get("callback_data") for row in
                          main_kb(_u13)["inline_keyboard"] for b in row]
                 check("live menu shows Perps when HL configured",
                       "hub:perps" in _btns and "hub:wallets" in _btns)
@@ -11812,12 +12086,21 @@ def selftest():
     _imp_u["history"] = [{"t": int(time.time()), "side": "SELL",
                           "sym": "TEST", "chain": "solana", "ca": "x",
                           "usd": 10, "price": 1, "pnl": 5, "fee": 0.1}]
-    check("import secret parsers + mnemonic refused",
+    check("import secret parsers + mnemonic phrase accepted",
           parse_import_secret("ab" * 32) == bytes.fromhex("ab" * 32)
           and parse_import_secret(str(list(range(32)))) == bytes(range(32))
-          and parse_import_secret("legal winner thank year wave sausage "
-                                  "worth useful legal winner thank yellow") is None
+          and parse_import_mnemonic(
+              "legal winner thank year wave sausage worth useful "
+              "legal winner thank yellow") is not None
+          and parse_import_mnemonic("not a real phrase at all") is None
           and parse_import_secret("not a key") is None)
+    _abandon = "abandon " * 11 + "about"
+    check("BIP39 vectors: checksum, EVM + Solana derivation",
+          bip39_validate(_abandon)
+          and not bip39_validate("abandon " * 11 + "zoo")
+          and _hl_address_from_priv(evm_priv_from_mnemonic(_abandon))
+          == "0x9858effd232b4033e47d90003d41ec34ecaeda94"
+          and bip39_mnemonic_from_entropy(bytes(32)).endswith(" art"))
     _bk = backup_payload(_imp_u, _imp_chat)
     _imp_u2 = fresh_user()
     check("backup/restore roundtrip, no wallet custody",
