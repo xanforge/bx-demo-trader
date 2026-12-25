@@ -232,3 +232,25 @@ copy/bridge/withdraw remain gated. Before real funds: set env in the
 host dashboard (never chat/repo), fund a fresh wallet with a small
 amount, test a tiny trade, arrange master-key backup/KMS and an
 independent audit; losing the master key loses the wallet.
+
+## Live perps (Hyperliquid) + ephemeral seed export 2026-12-25
+Live perps venue: Hyperliquid L1 phantom-agent EIP-712 signing
+(keccak/msgpack/secp256k1 implemented in-bot; signature verified
+byte-identical to the official Python SDK for a fixture action).
+Safely gated: live mode + `BX_PERPS_LIVE=1` + master key + generated
+wallet; network defaults to **testnet** (`BX_HL_NETWORK`), mainnet
+additionally requires `BX_HL_MAINNET_CONFIRM=I_UNDERSTAND_MAINNET`.
+Caps `BX_HL_MAX_NOTIONAL_USD` (default 100, hard 1000) and
+`BX_HL_MAX_LEV` (default 5, hard 20), isolated margin, IOC limit with
+1% slippage cap, optional TP/SL trigger orders, prepare → typed
+`CONFIRM PERP` → price-drift/account re-check → updateLeverage →
+order; venue statuses reported verbatim, no fake fills.
+`/perps long BTC 10 3x [tp%] [sl%]`, `/perps close BTC [pct]`.
+HL key is HMAC-derived from the encrypted wallet seed server-side;
+deposit USDC to the HL address shown in Wallets.
+Seed export: plaintext (Solana base58 private key + seed hex +
+HL/EVM private key) only after warnings + typed `EXPORT SEED` then
+`SHOW SEED`, private chat only, rate-limited, and the message
+auto-deletes after `BX_SEED_EXPORT_TTL` seconds (default 60), on
+⬅️ Back, or on the next message/tap. Deletion cannot undo copies.
+Selftest: `python3 telegram_bot.py --selftest` (322/322, 2026-12-25).

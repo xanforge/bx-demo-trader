@@ -278,6 +278,8 @@ def http_json(url, payload=None, timeout=20, attempts=3):
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(url, data=data,
                                  headers={"Content-Type": "application/json",
+                                          "Accept-Encoding": "identity",
+                                          "Connection": "close",
                                           "User-Agent": "bx-demo-trader/2.0"})
     return json.loads(_urlopen_retry(req, timeout=timeout,
                                      attempts=attempts).decode())
@@ -328,17 +330,37 @@ DEMO_ONLY_PREFIXES = ("perp:", "perppick:", "perpsym:", "perplong:",
 
 
 def main_kb(u):
-    return LIVE_MAIN_KB if u.get("mode") == "live" else MAIN_KB
+    if u.get("mode") != "live":
+        return MAIN_KB
+    try:
+        hl_on = hl_configured()
+    except Exception:
+        hl_on = False
+    if not hl_on:
+        return LIVE_MAIN_KB
+    return kb([
+        [("👛 Wallets", "hub:wallets"), ("📈 Perps", "hub:perps")],
+        [("👁️ Watchlist", "m:watchlist"),
+         ("🎯 Set amount", "m:amount")],
+        [("⛓️ Chains", "m:chains"),
+         ("🔀 Mode: demo/live", "m:mode")],
+        [("🧭 Hub (all features)", "m:hub"), ("❓ Help", "m:help")],
+    ])
 
 
 def filter_keyboard(u, keyboard):
     """In live mode, strip demo-only buttons from any keyboard."""
     if not keyboard or u.get("mode") != "live":
         return keyboard
+    try:
+        hl_on = hl_configured()
+    except Exception:
+        hl_on = False
     rows = []
     for row in keyboard.get("inline_keyboard", []):
         kept = [b for b in row
-                if b.get("callback_data") not in DEMO_ONLY_CALLBACKS
+                if (hl_on and b.get("callback_data") == "hub:perps")
+                or b.get("callback_data") not in DEMO_ONLY_CALLBACKS
                 and not str(b.get("callback_data", "")).startswith(
                     DEMO_ONLY_PREFIXES)]
         if kept:
@@ -3023,7 +3045,9 @@ def _check_perps(u):
 
 
 def perps_view(u):
-    msgs = _check_perps(u) if mode_of(u) == "demo" else []
+    if mode_of(u) == "live":
+        return hl_perps_view(u)
+    msgs = _check_perps(u)
     lines = [f"📈 Perps · {mode_label(u)} — paper long/short, "
              f"leverage 1–{PERP_MAX_LEV}x"]
     lines += msgs
@@ -3051,14 +3075,14 @@ def perps_view(u):
         "/perps short <CA> <margin$> <lev>x [tp%] [sl%]\n"
         "/perps close <id> [pct] — close/reduce.\n"
         "⚠️ Leverage magnifies losses: at 20x a ~5% adverse move "
-        "liquidates. Loss is capped at margin in demo. Live perps are "
-        "gated (secure external setup only, never keys in chat).")
+        "liquidates. Loss is capped at margin in demo. Live perps "
+        "run on Hyperliquid when server-gated on (testnet default).")
     return "\n".join(lines), PERPS_KB
 
 
 def perps_cmd(u, args):
     if mode_of(u) == "live":
-        return live_refusal(u, "perps trade")
+        return hl_perps_cmd(u, args)
     if not args or args[0].lower() in ("list", "positions"):
         return perps_view(u)
     if args[0].lower() in ("orders", "wallets", "watchlist", "bridge"):
@@ -3371,10 +3395,19 @@ def perp_route(state, chat_id, u, sub):
     """Perps sub-menu routing: long/short/positions/orders/wallets/
     watchlist/terminal/bridge/settings."""
     if sub in ("long", "short"):
-        if mode_of(u) == "live":
-            return live_refusal(u, "perps trade")
         u["pending_input"] = f"perp_{sub}"
         ps = _perp_settings(u)
+        if mode_of(u) == "live":
+            if not hl_configured():
+                u["pending_input"] = ""
+                return hl_gate_text(), PERPS_KB
+            return (f"{'🟢 Long' if sub == 'long' else '🔴 Short'} · "
+                    f"🔴 LIVE Hyperliquid {hl_network()} — send: "
+                    "<SYM> <margin$> <lev>x [tp%] [sl%]\n"
+                    "Example: BTC 10 3x 20 10 · leverage "
+                    f"cap {ps['lev_cap']:g}x · isolated\n"
+                    "⚠️ Leverage magnifies losses. Typed CONFIRM PERP "
+                    "required before any order."), PERPS_KB
         return (f"{'🟢 Long' if sub == 'long' else '🔴 Short'} · "
                 f"{mode_label(u)} — send: <CA> <margin$> <lev>x "
                 f"[tp%] [sl%]\nExample: <CA> 10 5x 20 10 · leverage "
@@ -3397,6 +3430,8 @@ def perp_route(state, chat_id, u, sub):
     if sub == "settings":
         return perp_settings_view(u)
     if sub == "symbols":
+        if mode_of(u) == "live":
+            return hl_perps_cmd(u, ["symbols"])
         return perp_symbols_view(u)
     return perps_view(u)
 
@@ -3409,7 +3444,7 @@ def perp_route(state, chat_id, u, sub):
 # random 96-bit nonce, AAD version tag. Plaintext seed/private key is
 # never stored, logged, or sent in chat. Generation requires live mode
 # + typed confirmation; demo never requires a wallet. Seed export is
-# NOT delivered in Telegram chat (see wallet_export_view). The live
+# Ephemeral export only (warnings, typed gates, auto-delete). The live
 # signer decrypts server-side in memory only. Fail closed: no master key or
 # no cryptography library -> generation refuses.
 
@@ -3519,6 +3554,16 @@ def wallets_view(u):
         lines.append(f"Wallet: {w['address']} [{w['chain']}]\n"
                      "Seed stored encrypted at rest (AES-256-GCM, "
                      "per-user salt). It is never shown in chat.")
+        _hl_addr = hl_address(u)
+        if _hl_addr:
+            lines.append(
+                f"Hyperliquid address: {_hl_addr} "
+                f"[{hl_network()}]\n"
+                + ("Live perps configured — deposit USDC there, "
+                   "then /perps long BTC 10 3x."
+                   if hl_configured() else
+                   "Live perps gated: missing "
+                   + ", ".join(hl_missing()) + "."))
     else:
         lines.append("No wallet generated. Demo mode never requires "
                      "one. Generation is explicit, in live mode only: "
@@ -3565,14 +3610,20 @@ def wallet_generate_start(u):
 
 def wallet_generate_confirm(u, chat_id):
     import secrets as _secrets
-    record = wallet_encrypt_seed(_secrets.token_bytes(32), chat_id)
+    _seed = _secrets.token_bytes(32)
+    record = wallet_encrypt_seed(_seed, chat_id)
+    if record:
+        record["hl_address"] = _hl_address_from_priv(
+            _hl_priv_from_seed(_seed))
+    _seed = None
     if not record:
         return ("⛔ Wallet generation refused: encryption not "
                 "configured. Nothing was created."), WALLET_KB
     u["wallet"] = record
     return (f"🔐 Wallet generated · {mode_label(u)}\n"
             f"Address: {record['address']} [{record['chain']}]\n"
-            "Seed stored encrypted at rest only — never displayed.\n"
+            "Seed stored encrypted at rest; export is ephemeral "
+            "with auto-delete.\n"
             "Next: fund this address with a small amount of SOL, "
             "paste a Solana CA, and confirm the trade with typed "
             "CONFIRM TRADE.\n"
@@ -3580,34 +3631,137 @@ def wallet_generate_confirm(u, chat_id):
             "wallet cannot be recovered."), WALLET_KB
 
 
+SEED_EXPORT_KB = kb([
+    [("⬅️ Back — delete now", "seed:delete")],
+    [("👛 Wallets", "hub:wallets"), ("⬅️ Menu", "m:menu")],
+])
+_seed_timers = {}
+
+
+def seed_export_ttl():
+    try:
+        ttl = int(os.environ.get("BX_SEED_EXPORT_TTL", "60"))
+    except ValueError:
+        ttl = 60
+    return max(15, min(120, ttl))
+
+
+def delete_message(chat_id, message_id):
+    try:
+        http_json(f"{API}/deleteMessage",
+                  {"chat_id": chat_id, "message_id": message_id},
+                  attempts=1)
+        return True
+    except Exception:
+        return False
+
+
+def _seed_delete_now(state, chat_id):
+    """Delete a visible seed-export message (back/timeout/next action)."""
+    u = state.get(str(chat_id)) or {}
+    info = u.pop("seed_export_msg", None)
+    timer = _seed_timers.pop(str(chat_id), None)
+    if timer:
+        timer.cancel()
+    if info:
+        delete_message(chat_id, info.get("message_id"))
+        return True
+    return False
+
+
+def _schedule_seed_delete(state, chat_id, message_id, ttl=None):
+    ttl = seed_export_ttl() if ttl is None else ttl
+    u = user(state, chat_id)
+    u["seed_export_msg"] = {"message_id": message_id,
+                            "expires": int(time.time()) + ttl}
+    old = _seed_timers.pop(str(chat_id), None)
+    if old:
+        old.cancel()
+
+    def _fire():
+        with _lock:
+            _seed_delete_now(state, chat_id)
+            save_state(state)
+    timer = threading.Timer(ttl, _fire)
+    timer.daemon = True
+    timer.start()
+    _seed_timers[str(chat_id)] = timer
+    return ttl
+
+
 def wallet_export_view(u):
-    """Seed export: multi-step gate, then REFUSE chat delivery.
-    Secure route (design, not built): one-time authenticated export
-    page over HTTPS with re-auth, short expiry, audit log — plaintext
-    never transits Telegram."""
+    """Ephemeral plaintext export: warnings + two typed confirmations,
+    private chat only, auto-delete on Back/timeout/next action."""
     if not u.get("wallet"):
         return ("📤 No wallet to export. Generate one in live mode "
                 "first (Wallets)."), WALLET_KB
+    if u.get("_chat_type") not in (None, "private"):
+        return ("⛔ Seed export is private-chat only. Open the bot "
+                "directly — never export in a group."), WALLET_KB
+    last = u.get("seed_export_last") or 0
+    if time.time() - last < 300:
+        return ("⏳ Seed export rate-limited: wait "
+                f"{int(300 - (time.time() - last))}s before exporting "
+                "again."), WALLET_KB
     u["pending_input"] = "wallet_export"
     return ("📤 Export seed — step 1 of 2\n"
-            "⚠️ Anyone with the seed controls the funds. It will "
-            "NEVER be sent in Telegram chat (chat history, screenshots "
-            "and logs make it unsafe).\n"
-            "Type exactly:\nEXPORT SEED\n"
-            "to see the secure export route."), WALLET_KB
+            "⚠️⚠️ Anyone with this seed/private key controls ALL "
+            "funds in the wallet. BX Trader will never ask for it "
+            "back; anyone asking is scamming you.\n"
+            "• Private chat only. No screenshots, no cloud backup, "
+            "no sharing.\n"
+            f"• The plaintext message auto-deletes in "
+            f"{seed_export_ttl()}s, on ⬅️ Back, or on your next "
+            "message/tap — whichever comes first. Deletion cannot "
+            "undo a screenshot/copy.\n"
+            "• Store it offline (paper/metal) before you tap.\n"
+            "Type exactly:\nEXPORT SEED"), WALLET_KB
 
 
 def wallet_export_confirm(u):
+    u["pending_input"] = "wallet_export_show"
     return ("📤 Export seed — step 2 of 2\n"
-            "⛔ Plaintext seed delivery in Telegram chat is refused "
-            "by design.\n"
-            "Secure route (not yet built): a one-time authenticated "
-            "HTTPS export page with re-authentication, short expiry "
-            "and audit logging, where the seed is decrypted "
-            "server-side only for that session. Until that exists "
-            "and is audited, export stays blocked and the seed stays "
-            "encrypted at rest. Keep only small amounts in it until "
-            "the secure export route exists."), WALLET_KB
+            "⚠️ Final warning: the next message contains plaintext "
+            "keys. Make sure nobody can see your screen and screen "
+            "recording/sharing is off.\n"
+            f"It auto-deletes in {seed_export_ttl()}s / on Back / "
+            "on your next action.\n"
+            "Type exactly:\nSHOW SEED\n"
+            "Anything else cancels."), WALLET_KB
+
+
+def wallet_export_show(u, chat_id):
+    """Returns marker-prefixed ephemeral text; process_update sends it
+    and schedules deletion. Seed is never stored/logged in state."""
+    if u.get("_chat_type") not in (None, "private"):
+        return ("⛔ Seed export is private-chat only."), WALLET_KB
+    seed = wallet_decrypt_seed(u.get("wallet"), chat_id)
+    if not seed:
+        return ("⛔ Export failed: wallet could not be decrypted "
+                "server-side. Nothing shown."), WALLET_KB
+    crypto = _wallet_crypto()
+    _, _, _, Ed = crypto
+    pub = Ed.from_private_bytes(seed).public_key().public_bytes_raw()
+    sol_priv_b58 = _b58encode(seed + pub)
+    hl_priv = _hl_priv_from_seed(seed)
+    text = (
+        "🔐 PLAINTEXT WALLET EXPORT — DELETE AFTER SAVING OFFLINE\n"
+        f"⏱️ Auto-deletes in {seed_export_ttl()}s, on ⬅️ Back, or "
+        "on your next message/tap.\n"
+        "⚠️ Anyone with these keys controls the funds. Never share, "
+        "screenshot, or paste them into websites.\n\n"
+        f"Solana address:\n{u['wallet']['address']}\n\n"
+        f"Solana private key (base58, Phantom/Solflare import):\n"
+        f"{sol_priv_b58}\n\n"
+        f"Seed (hex):\n{seed.hex()}\n\n"
+        f"Hyperliquid/EVM address:\n{_hl_address_from_priv(hl_priv)}\n\n"
+        f"Hyperliquid/EVM private key (hex):\n"
+        f"0x{hl_priv.to_bytes(32, 'big').hex()}\n\n"
+        "Tap ⬅️ Back — delete now when saved.")
+    seed = None
+    hl_priv = None
+    u["seed_export_last"] = int(time.time())
+    return "\x00SEED\x00" + text, SEED_EXPORT_KB
 
 
 
@@ -3862,6 +4016,607 @@ def live_trade_execute(u, chat_id):
     return (f"🔴 LIVE {pend['side'].upper()} {status}.\n"
             f"Signature: {sig}\n"
             f"https://solscan.io/tx/{sig}"), MODE_KB
+
+
+
+# ---------- Live perps venue: Hyperliquid (safely gated) ----------
+# Gates (ALL required): live mode + BX_PERPS_LIVE=1 + wallet master key
+# + generated wallet. Network defaults to TESTNET; mainnet additionally
+# requires BX_HL_MAINNET_CONFIRM=I_UNDERSTAND_MAINNET in server env.
+# Caps: BX_HL_MAX_NOTIONAL_USD (default 100, hard 1000),
+# BX_HL_MAX_LEV (default 5, hard 20). Every order: prepare (meta/mid/
+# account checks) -> typed CONFIRM PERP -> re-check price drift/account
+# -> updateLeverage (isolated) -> IOC order. No fake fills: venue
+# response statuses are reported verbatim. Signing is Hyperliquid L1
+# phantom-agent EIP-712; the HL key is HMAC-derived from the encrypted
+# wallet seed server-side only, never stored/logged/sent.
+
+def _keccak256(data=b""):
+    """Keccak-256 (original padding, not NIST SHA3)."""
+    RC = [0x0000000000000001, 0x0000000000008082, 0x800000000000808A,
+          0x8000000080008000, 0x000000000000808B, 0x0000000080000001,
+          0x8000000080008081, 0x8000000000008009, 0x000000000000008A,
+          0x0000000000000088, 0x0000000080008009, 0x000000008000000A,
+          0x000000008000808B, 0x800000000000008B, 0x8000000000008089,
+          0x8000000000008003, 0x8000000000008002, 0x8000000000000080,
+          0x000000000000800A, 0x800000008000000A, 0x8000000080008081,
+          0x8000000000008080, 0x0000000080000001, 0x8000000080008008]
+    R = [[0, 36, 3, 41, 18], [1, 44, 10, 45, 2], [62, 6, 43, 15, 61],
+         [28, 55, 25, 21, 56], [27, 20, 39, 8, 14]]
+    MASK = (1 << 64) - 1
+
+    def rol(x, n):
+        return ((x << n) | (x >> (64 - n))) & MASK if n else x
+
+    def permute(a):
+        for rc in RC:
+            c = [a[x] ^ a[x + 5] ^ a[x + 10] ^ a[x + 15] ^ a[x + 20]
+                 for x in range(5)]
+            d = [c[(x - 1) % 5] ^ rol(c[(x + 1) % 5], 1) for x in range(5)]
+            for x in range(5):
+                for y in range(5):
+                    a[x + 5 * y] ^= d[x]
+            b = [0] * 25
+            for x in range(5):
+                for y in range(5):
+                    b[y + 5 * ((2 * x + 3 * y) % 5)] = rol(
+                        a[x + 5 * y], R[x][y])
+            for x in range(5):
+                for y in range(5):
+                    a[x + 5 * y] = b[x + 5 * y] ^ (
+                        (~b[(x + 1) % 5 + 5 * y]) & b[(x + 2) % 5 + 5 * y])
+                    a[x + 5 * y] &= MASK
+            a[0] ^= rc
+        return a
+
+    rate = 136
+    padded = bytearray(data)
+    padded.append(0x01)
+    while len(padded) % rate != rate - 1:
+        padded.append(0x00)
+    padded.append(0x80)
+    a = [0] * 25
+    for off in range(0, len(padded), rate):
+        block = padded[off:off + rate]
+        for i in range(rate // 8):
+            a[i] ^= int.from_bytes(block[i * 8:(i + 1) * 8], "little")
+        a = permute(a)
+    out = b"".join(a[i].to_bytes(8, "little") for i in range(4))
+    return out[:32]
+
+
+def _msgpack(obj):
+    """Minimal msgpack encoder (dict/list/str/int/bool/None) matching
+    the Python SDK encoding Hyperliquid hashes."""
+    if obj is None:
+        return b"\xc0"
+    if obj is True:
+        return b"\xc3"
+    if obj is False:
+        return b"\xc2"
+    if isinstance(obj, int):
+        if 0 <= obj < 128:
+            return bytes([obj])
+        if 0 <= obj < 256:
+            return b"\xcc" + obj.to_bytes(1, "big")
+        if 0 <= obj < 65536:
+            return b"\xcd" + obj.to_bytes(2, "big")
+        if 0 <= obj < 2 ** 32:
+            return b"\xce" + obj.to_bytes(4, "big")
+        return b"\xcf" + obj.to_bytes(8, "big")
+    if isinstance(obj, str):
+        raw = obj.encode()
+        n = len(raw)
+        if n < 32:
+            return bytes([0xA0 | n]) + raw
+        if n < 256:
+            return b"\xd9" + bytes([n]) + raw
+        return b"\xda" + n.to_bytes(2, "big") + raw
+    if isinstance(obj, (list, tuple)):
+        n = len(obj)
+        head = bytes([0x90 | n]) if n < 16 else b"\xdc" + n.to_bytes(2, "big")
+        return head + b"".join(_msgpack(x) for x in obj)
+    if isinstance(obj, dict):
+        n = len(obj)
+        head = bytes([0x80 | n]) if n < 16 else b"\xde" + n.to_bytes(2, "big")
+        return head + b"".join(_msgpack(k) + _msgpack(v)
+                                for k, v in obj.items())
+    raise TypeError(f"msgpack: unsupported {type(obj)}")
+
+
+_SECP_P = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F
+_SECP_N = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+_SECP_G = (0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798,
+           0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8)
+
+
+def _secp_add(p1, p2):
+    if p1 is None:
+        return p2
+    if p2 is None:
+        return p1
+    x1, y1 = p1
+    x2, y2 = p2
+    if x1 == x2 and (y1 + y2) % _SECP_P == 0:
+        return None
+    if p1 == p2:
+        m = (3 * x1 * x1) * pow(2 * y1, -1, _SECP_P) % _SECP_P
+    else:
+        m = (y2 - y1) * pow(x2 - x1, -1, _SECP_P) % _SECP_P
+    x3 = (m * m - x1 - x2) % _SECP_P
+    return x3, (m * (x1 - x3) - y1) % _SECP_P
+
+
+def _secp_mul(k, point=_SECP_G):
+    result = None
+    addend = point
+    while k:
+        if k & 1:
+            result = _secp_add(result, addend)
+        addend = _secp_add(addend, addend)
+        k >>= 1
+    return result
+
+
+def _secp_sign(priv_int, digest):
+    """RFC6979 deterministic ECDSA over a 32-byte digest, low-s.
+    Returns (r, s, v) with v in {27, 28}."""
+    import hashlib as _hl
+    import hmac as _hmac
+    z = int.from_bytes(digest, "big")
+    bx = priv_int.to_bytes(32, "big") + \
+        (z % _SECP_N).to_bytes(32, "big")
+    v_ = b"\x01" * 32
+    k_ = b"\x00" * 32
+    k_ = _hmac.new(k_, v_ + b"\x00" + bx, _hl.sha256).digest()
+    v_ = _hmac.new(k_, v_, _hl.sha256).digest()
+    k_ = _hmac.new(k_, v_ + b"\x01" + bx, _hl.sha256).digest()
+    v_ = _hmac.new(k_, v_, _hl.sha256).digest()
+    while True:
+        v_ = _hmac.new(k_, v_, _hl.sha256).digest()
+        cand = int.from_bytes(v_, "big")
+        if 1 <= cand < _SECP_N:
+            point = _secp_mul(cand)
+            r = point[0] % _SECP_N
+            if r:
+                s = (pow(cand, -1, _SECP_N) *
+                     (z + r * priv_int)) % _SECP_N
+                if s:
+                    rec = point[1] & 1
+                    if s > _SECP_N // 2:
+                        s = _SECP_N - s
+                        rec ^= 1
+                    return r, s, 27 + rec
+        k_ = _hmac.new(k_, v_ + b"\x00", _hl.sha256).digest()
+        v_ = _hmac.new(k_, v_, _hl.sha256).digest()
+
+
+def _hl_priv_from_seed(seed):
+    import hashlib as _hl
+    import hmac as _hmac
+    raw = _hmac.new(seed, b"bx-hyperliquid-v1", _hl.sha256).digest()
+    priv = int.from_bytes(raw, "big") % (_SECP_N - 1) + 1
+    return priv
+
+
+def _hl_address_from_priv(priv):
+    x, y = _secp_mul(priv)
+    pub = x.to_bytes(32, "big") + y.to_bytes(32, "big")
+    return "0x" + _keccak256(pub)[-20:].hex()
+
+
+def hl_address(u, chat_id=None):
+    """Public HL address for the user's wallet (derived + cached in the
+    wallet record). Decrypts seed server-side only when backfilling."""
+    w = u.get("wallet")
+    if not w:
+        return None
+    if w.get("hl_address"):
+        return w["hl_address"]
+    seed = wallet_decrypt_seed(w, chat_id or u.get("_chat_id", 0))
+    if not seed:
+        return None
+    addr = _hl_address_from_priv(_hl_priv_from_seed(seed))
+    seed = None
+    w["hl_address"] = addr
+    return addr
+
+
+def hl_network():
+    net = os.environ.get("BX_HL_NETWORK", "testnet").strip().lower()
+    return net if net in ("testnet", "mainnet") else "invalid"
+
+
+def hl_missing():
+    missing = []
+    if os.environ.get("BX_PERPS_LIVE", "").strip() != "1":
+        missing.append("BX_PERPS_LIVE=1")
+    if not _wallet_master_key():
+        missing.append("BX_WALLET_MASTER_KEY")
+    if not _wallet_crypto():
+        missing.append("cryptography library")
+    if hl_network() == "invalid":
+        missing.append("BX_HL_NETWORK=testnet|mainnet")
+    if hl_network() == "mainnet" and os.environ.get(
+            "BX_HL_MAINNET_CONFIRM", "").strip() != "I_UNDERSTAND_MAINNET":
+        missing.append("BX_HL_MAINNET_CONFIRM (mainnet gate)")
+    return missing
+
+
+def hl_configured():
+    return not hl_missing()
+
+
+def hl_gate_text():
+    return ("🔴 LIVE perps (Hyperliquid) are gated: missing "
+            + ", ".join(hl_missing())
+            + " in the server environment. Nothing was sent. "
+            "Demo perps: /mode demo.")
+
+
+def _hl_base():
+    return ("https://api.hyperliquid.xyz" if hl_network() == "mainnet"
+            else "https://api.hyperliquid-testnet.xyz")
+
+
+def _hl_info(payload):
+    return http_json(_hl_base() + "/info", payload, attempts=2)
+
+
+def _hl_caps():
+    try:
+        notional = float(os.environ.get("BX_HL_MAX_NOTIONAL_USD", "100"))
+    except ValueError:
+        notional = 100.0
+    try:
+        lev = float(os.environ.get("BX_HL_MAX_LEV", "5"))
+    except ValueError:
+        lev = 5.0
+    return max(10.0, min(1000.0, notional)), max(1.0, min(20.0, lev))
+
+
+def _hl_market(symbol):
+    """(asset_index, meta_entry, mid_price) or (None, None, None)."""
+    meta = _hl_info({"type": "meta"})
+    universe = (meta or {}).get("universe") or []
+    for i, entry in enumerate(universe):
+        if entry.get("name", "").upper() == symbol:
+            mids = _hl_info({"type": "allMids"}) or {}
+            mid = mids.get(entry["name"])
+            return i, entry, float(mid) if mid else None
+    return None, None, None
+
+
+def _hl_account(address):
+    state = _hl_info({"type": "clearinghouseState", "user": address})
+    return state or {}
+
+
+def _hl_fmt_price(px, sz_dec):
+    decimals = max(0, 6 - sz_dec)
+    # 5 significant figures, then tick decimals
+    px = float(f"{px:.5g}")
+    text = f"{px:.{decimals}f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _hl_fmt_size(size, sz_dec):
+    text = f"{size:.{sz_dec}f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _hl_sign_action(priv, action, nonce):
+    connection_id = _keccak256(
+        _msgpack(action) + nonce.to_bytes(8, "big") + b"\x00")
+    source = "a" if hl_network() == "mainnet" else "b"
+    domain = _keccak256(
+        _keccak256(b"EIP712Domain(string name,string version,"
+                   b"uint256 chainId,address verifyingContract)")
+        + _keccak256(b"Exchange") + _keccak256(b"1")
+        + (1337).to_bytes(32, "big") + b"\x00" * 32)
+    struct = _keccak256(
+        _keccak256(b"Agent(string source,bytes32 connectionId)")
+        + _keccak256(source.encode()) + connection_id)
+    digest = _keccak256(b"\x19\x01" + domain + struct)
+    r, s, v = _secp_sign(priv, digest)
+    return {"r": "0x" + r.to_bytes(32, "big").hex(),
+            "s": "0x" + s.to_bytes(32, "big").hex(), "v": v}
+
+
+def _hl_exchange(u, chat_id, action):
+    """Sign + POST one L1 action. Returns venue JSON. Raises on
+    transport failure; caller reports, never fakes a fill."""
+    seed = wallet_decrypt_seed(u.get("wallet"), chat_id)
+    if not seed:
+        raise RuntimeError("wallet could not be decrypted server-side")
+    priv = _hl_priv_from_seed(seed)
+    seed = None
+    nonce = int(time.time() * 1000)
+    payload = {"action": action, "nonce": nonce,
+               "signature": _hl_sign_action(priv, action, nonce)}
+    priv = None
+    return http_json(_hl_base() + "/exchange", payload, attempts=1)
+
+
+def _hl_order_status(resp):
+    try:
+        statuses = resp["response"]["data"]["statuses"]
+        return "; ".join(json.dumps(x)[:160] for x in statuses)
+    except Exception:
+        return json.dumps(resp)[:240]
+
+
+def hl_perps_view(u):
+    if not hl_configured():
+        return hl_gate_text(), PERPS_KB
+    addr = hl_address(u)
+    if not addr:
+        prompt = wallet_prompt(u)
+        if prompt:
+            return ("📈 Live perps · Hyperliquid "
+                    f"{hl_network()}\n" + prompt[0]), prompt[1]
+        return ("📈 Live perps · Hyperliquid: no wallet yet. "
+                "/mode live, generate wallet, fund the HL address "
+                "with USDC."), PERPS_KB
+    try:
+        state = _hl_account(addr)
+    except Exception as e:
+        return (f"📈 Live perps · Hyperliquid {hl_network()}\n"
+                f"Account read failed ({type(e).__name__}). "
+                f"Address: {addr}"), PERPS_KB
+    margin = state.get("marginSummary") or {}
+    lines = [f"📈 Live perps · Hyperliquid {hl_network()} · 🔴 LIVE",
+             f"Address: {addr}",
+             f"Account value ${float(margin.get('accountValue', 0)):,.2f}"
+             f" · margin used "
+             f"${float(margin.get('totalMarginUsed', 0)):,.2f}"]
+    positions = state.get("assetPositions") or []
+    if positions:
+        for item in positions:
+            pos = item.get("position") or {}
+            lev = (pos.get("leverage") or {}).get("value", "?")
+            lines.append(
+                f"{pos.get('coin')} size {pos.get('szi')} · entry "
+                f"${float(pos.get('entryPx') or 0):,.6g} · {lev}x · "
+                f"uPnL ${float(pos.get('unrealizedPnl') or 0):+,.2f}"
+                + (f" · liq ${float(pos['liquidationPx']):,.6g}"
+                   if pos.get("liquidationPx") else ""))
+    else:
+        lines.append("No open HL positions.")
+    cap_n, cap_l = _hl_caps()
+    lines.append(
+        f"Caps: notional ≤${cap_n:,.0f} · lev ≤{cap_l:g}x · isolated.\n"
+        "/perps long <SYM> <margin$> <lev>x [tp%] [sl%]\n"
+        "/perps short <SYM> <margin$> <lev>x [tp%] [sl%]\n"
+        "/perps close <SYM> [pct]\n"
+        "Fund: deposit USDC to the address above on Hyperliquid "
+        f"({hl_network()}). Each order needs typed CONFIRM PERP.")
+    return "\n".join(lines), PERPS_KB
+
+
+def hl_perp_prepare(u, chat_id, side, symbol, margin, lev,
+                    tp_pct=0.0, sl_pct=0.0):
+    if not hl_configured():
+        return hl_gate_text(), PERPS_KB
+    addr = hl_address(u, chat_id)
+    if not addr:
+        prompt = wallet_prompt(u)
+        if prompt:
+            return prompt
+        return ("🔴 LIVE perps — no wallet yet. Generate one first, "
+                "then fund the HL address with USDC."), WALLET_KB
+    cap_n, cap_l = _hl_caps()
+    lev_cap = min(cap_l, _perp_settings(u)["lev_cap"], PERP_MAX_LEV)
+    if not _finite(margin) or margin <= 0:
+        return "Margin must be over $0.", PERPS_KB
+    if not _finite(lev) or lev < 1 or lev > lev_cap:
+        return (f"Leverage must be 1–{lev_cap:g}x "
+                "(server + user caps)."), PERPS_KB
+    notional = margin * lev
+    if notional > cap_n:
+        return (f"Notional ${notional:,.2f} exceeds server cap "
+                f"${cap_n:,.0f}. Reduce margin/leverage."), PERPS_KB
+    try:
+        idx, meta, mid = _hl_market(symbol)
+        if idx is None or not mid:
+            return (f"No Hyperliquid perp market '{symbol}' "
+                    "(use a ticker like BTC, ETH, SOL)."), PERPS_KB
+        if lev > float(meta.get("maxLeverage") or lev_cap):
+            return (f"{symbol} max leverage on HL is "
+                    f"{meta.get('maxLeverage')}x."), PERPS_KB
+        state = _hl_account(addr)
+        account_value = float(
+            (state.get("marginSummary") or {}).get("accountValue", 0))
+    except Exception as e:
+        return (f"🔴 LIVE perps — venue read failed "
+                f"({type(e).__name__}: {str(e)[:140]}). "
+                "Nothing sent."), PERPS_KB
+    if account_value < margin * 1.05:
+        return (f"🔴 LIVE perps — HL account value "
+                f"${account_value:,.2f} < margin ${margin:,.2f} "
+                "(+5% buffer). Deposit USDC to:\n" + addr), PERPS_KB
+    sz_dec = int(meta.get("szDecimals") or 0)
+    size = float(_hl_fmt_size(notional / mid, sz_dec))
+    if size <= 0:
+        return "Size rounds to zero at this margin — increase it.", PERPS_KB
+    u["pending_live_perp"] = {
+        "kind": "open", "side": side, "symbol": symbol, "asset": idx,
+        "sz_dec": sz_dec, "margin": margin, "lev": int(lev),
+        "size": size, "mid": mid, "tp_pct": tp_pct, "sl_pct": sl_pct,
+        "t": int(time.time())}
+    u["pending_input"] = "live_perp"
+    return (f"🔴 LIVE PERP {side.upper()} {symbol} · Hyperliquid "
+            f"{hl_network()}\n"
+            f"Margin ${margin:,.2f} · {lev:g}x isolated · notional "
+            f"≈${notional:,.2f} · size {size:g} @ mid ${mid:,.6g}\n"
+            + (f"TP +{tp_pct:g}% · " if tp_pct else "")
+            + (f"SL -{sl_pct:g}% · " if sl_pct else "")
+            + f"account ${account_value:,.2f}\n"
+            "⚠️ Real funds, leverage can liquidate margin. IOC limit "
+            "with 1% slippage cap; price re-checked before send.\n"
+            "Type exactly:\nCONFIRM PERP\nAnything else cancels."
+            ), PERPS_KB
+
+
+def hl_perp_close_prepare(u, chat_id, symbol, pct=100.0):
+    if not hl_configured():
+        return hl_gate_text(), PERPS_KB
+    addr = hl_address(u, chat_id)
+    if not addr:
+        return "🔴 LIVE perps — no wallet yet.", WALLET_KB
+    try:
+        idx, meta, mid = _hl_market(symbol)
+        state = _hl_account(addr)
+    except Exception as e:
+        return (f"🔴 LIVE perps — venue read failed "
+                f"({type(e).__name__}). Nothing sent."), PERPS_KB
+    pos = None
+    for item in state.get("assetPositions") or []:
+        candidate = item.get("position") or {}
+        if candidate.get("coin", "").upper() == symbol:
+            pos = candidate
+            break
+    if not pos or not float(pos.get("szi") or 0):
+        return f"No open HL {symbol} position.", PERPS_KB
+    szi = float(pos["szi"])
+    sz_dec = int((meta or {}).get("szDecimals") or 0)
+    size = float(_hl_fmt_size(abs(szi) * pct / 100, sz_dec))
+    if size <= 0:
+        return "Close size rounds to zero.", PERPS_KB
+    u["pending_live_perp"] = {
+        "kind": "close", "side": "short" if szi > 0 else "long",
+        "symbol": symbol, "asset": idx, "sz_dec": sz_dec,
+        "size": size, "mid": mid, "pct": pct, "t": int(time.time())}
+    u["pending_input"] = "live_perp"
+    return (f"🔴 LIVE PERP CLOSE {symbol} {pct:g}% · Hyperliquid "
+            f"{hl_network()}\nSize {size:g} reduce-only @ mid "
+            f"${mid:,.6g} · entry ${float(pos.get('entryPx') or 0):,.6g}"
+            f" · uPnL ${float(pos.get('unrealizedPnl') or 0):+,.2f}\n"
+            "Type exactly:\nCONFIRM PERP\nAnything else cancels."
+            ), PERPS_KB
+
+
+def hl_perp_execute(u, chat_id):
+    pend = u.pop("pending_live_perp", None)
+    if not pend:
+        return "🔴 LIVE perps — no pending order. Start again.", PERPS_KB
+    if time.time() - pend.get("t", 0) > 120:
+        return ("🔴 LIVE perps — quote expired (>2 min). Re-run. "
+                "Nothing sent."), PERPS_KB
+    if not hl_configured():
+        return hl_gate_text(), PERPS_KB
+    try:
+        idx, meta, mid = _hl_market(pend["symbol"])
+        if idx is None or not mid:
+            return "🔴 LIVE perps — market unavailable. Nothing sent.", PERPS_KB
+        if pend.get("mid") and abs(mid / pend["mid"] - 1) > 0.02:
+            return (f"🔴 LIVE perps — price moved >2% "
+                    f"(${pend['mid']:,.6g} → ${mid:,.6g}). Re-run. "
+                    "Nothing sent."), PERPS_KB
+        is_buy = pend["side"] == "long"
+        slip = 0.01
+        limit_px = mid * (1 + slip) if is_buy else mid * (1 - slip)
+        orders = [{
+            "a": pend["asset"], "b": is_buy,
+            "p": _hl_fmt_price(limit_px, pend["sz_dec"]),
+            "s": _hl_fmt_size(pend["size"], pend["sz_dec"]),
+            "r": pend["kind"] == "close",
+            "t": {"limit": {"tif": "Ioc"}}}]
+        grouping = "na"
+        if pend["kind"] == "open" and (pend.get("tp_pct")
+                                       or pend.get("sl_pct")):
+            grouping = "normalTpsl"
+            for pct, kind in ((pend.get("tp_pct"), "tp"),
+                              (pend.get("sl_pct"), "sl")):
+                if not pct:
+                    continue
+                move = pct / 100
+                if kind == "sl":
+                    move = -move
+                trigger = mid * (1 + move) if is_buy else mid * (1 - move)
+                orders.append({
+                    "a": pend["asset"], "b": not is_buy,
+                    "p": _hl_fmt_price(trigger, pend["sz_dec"]),
+                    "s": _hl_fmt_size(pend["size"], pend["sz_dec"]),
+                    "r": True,
+                    "t": {"trigger": {
+                        "isMarket": True,
+                        "triggerPx": _hl_fmt_price(trigger,
+                                                   pend["sz_dec"]),
+                        "tpsl": kind}}})
+        if pend["kind"] == "open":
+            resp = _hl_exchange(u, chat_id, {
+                "type": "updateLeverage", "asset": pend["asset"],
+                "isCross": False, "leverage": pend["lev"]})
+            if (resp or {}).get("status") != "ok":
+                return ("🔴 LIVE perps — leverage update refused: "
+                        + _hl_order_status(resp)
+                        + ". Order not sent."), PERPS_KB
+        resp = _hl_exchange(u, chat_id, {
+            "type": "order", "orders": orders, "grouping": grouping})
+    except Exception as e:
+        return (f"🔴 LIVE perps — execution failed "
+                f"({type(e).__name__}: {str(e)[:160]}). No fill "
+                "claimed; check HL positions before retrying."
+                ), PERPS_KB
+    status = (resp or {}).get("status", "?")
+    u["history"].append({
+        "t": int(time.time()), "side": f"HL-{pend['kind'].upper()}",
+        "sym": pend["symbol"], "chain": "hyperliquid", "ca": "",
+        "usd": pend.get("margin") or 0, "price": mid, "pnl": 0,
+        "fee": 0})
+    return (f"🔴 LIVE PERP {pend['kind']} {pend['symbol']} · venue "
+            f"status: {status}\n{_hl_order_status(resp)}\n"
+            "/perps lists HL positions."), PERPS_KB
+
+
+def hl_perps_cmd(u, args):
+    chat_id = u.get("_chat_id", 0)
+    if not args or args[0].lower() in ("list", "positions"):
+        return hl_perps_view(u)
+    action = args[0].lower()
+    if action in ("long", "short"):
+        if len(args) < 4:
+            return (f"Usage: /perps {action} <SYM> <margin$> <lev>x "
+                    "[tp%] [sl%]  e.g. /perps long BTC 10 3x"), PERPS_KB
+        try:
+            margin = parse_money(args[2])
+            lev = float(args[3].rstrip("xX"))
+            tp = float(args[4].rstrip("%")) if len(args) > 4 else 0.0
+            sl = float(args[5].rstrip("%")) if len(args) > 5 else 0.0
+        except ValueError:
+            return "Margin/leverage/TP/SL must be numbers.", PERPS_KB
+        if tp < 0 or sl < 0 or tp > 1000 or sl >= 100:
+            return "TP% 0–1000, SL% 0–<100.", PERPS_KB
+        return hl_perp_prepare(u, chat_id, action, args[1].upper(),
+                               margin, lev, tp, sl)
+    if action == "close":
+        if len(args) < 2:
+            return "Usage: /perps close <SYM> [pct]", PERPS_KB
+        try:
+            pct = float(args[2].rstrip("%")) if len(args) > 2 else 100.0
+        except ValueError:
+            return "Close percent must be a number.", PERPS_KB
+        if not (0 < pct <= 100):
+            return "Close percent must be between 0 and 100.", PERPS_KB
+        return hl_perp_close_prepare(u, chat_id, args[1].upper(), pct)
+    if action in ("symbols", "picker", "markets"):
+        if not hl_configured():
+            return hl_gate_text(), PERPS_KB
+        try:
+            meta = _hl_info({"type": "meta"}) or {}
+            names = [e["name"] for e in meta.get("universe") or []][:40]
+        except Exception as e:
+            return f"HL markets read failed ({type(e).__name__}).", PERPS_KB
+        return ("📈 Hyperliquid perp markets (first 40):\n"
+                + " · ".join(names)
+                + "\n/perps long <SYM> <margin$> <lev>x"), PERPS_KB
+    if action == "settings":
+        return perp_settings_view(u)
+    if action in ("orders", "wallets", "watchlist", "bridge",
+                  "terminal"):
+        return perp_route({}, chat_id, u, action)
+    return hl_perps_view(u)
 
 
 # ---------- Trojan-style hub menu ----------
@@ -4160,7 +4915,8 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         if not text.strip().startswith("/"):
             _, _side, _ca = _pend.split(":", 2)
             return perps_cmd(u, [_side, _ca] + text.strip().split())
-    if u.get("pending_input") in ("wallet_generate", "wallet_export"):
+    if u.get("pending_input") in ("wallet_generate", "wallet_export",
+                                  "wallet_export_show"):
         _pend = u["pending_input"]
         u["pending_input"] = ""
         if not text.strip().startswith("/"):
@@ -4170,8 +4926,19 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
             if _pend == "wallet_export" \
                     and text.strip().upper() == "EXPORT SEED":
                 return wallet_export_confirm(u)
+            if _pend == "wallet_export_show" \
+                    and text.strip().upper() == "SHOW SEED":
+                return wallet_export_show(u, chat_id)
             return ("✖️ Cancelled — nothing generated or exported.",
                     WALLET_KB)
+    if u.get("pending_input") == "live_perp":
+        u["pending_input"] = ""
+        if text.strip().upper() == "CONFIRM PERP":
+            return hl_perp_execute(u, chat_id)
+        u.pop("pending_live_perp", None)
+        if not text.strip().startswith("/"):
+            return ("✖️ Live perp cancelled — nothing sent.",
+                    PERPS_KB)
     if u.get("pending_input") == "live_trade":
         u["pending_input"] = ""
         if text.strip().upper() == "CONFIRM TRADE":
@@ -4509,6 +5276,7 @@ def do_sell_cmd(u, ref, pct):
 def handle_callback(state, chat_id, data, user_id=None, username=None):
     """Inline button → (reply_text, keyboard)."""
     u = user(state, chat_id)
+    u["_chat_id"] = chat_id
     MAIN_KB = main_kb(u)  # live mode hides demo-only buttons
     _touch(u, user_id, username)
     if data.startswith("adm:"):
@@ -4534,7 +5302,8 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
         return perp_symbol_terminal(u, int(data[8:]) if data[8:].isdigit() else -1)
     if data.startswith(("perplong:", "perpshort:")):
         if mode_of(u) == "live":
-            return live_refusal(u, "perps trade")
+            return ("🔴 LIVE perps use Hyperliquid tickers, not the "
+                    "demo CA picker: /perps long BTC 10 3x"), PERPS_KB
         _side = "long" if data.startswith("perplong:") else "short"
         _idx = int(data.split(":", 1)[1]) if data.split(":", 1)[1].isdigit() else -1
         _items = u.get("perp_picker") or []
@@ -5764,6 +6533,19 @@ def process_update(state, upd):
         if not chat:
             return
         answer_cb(cb["id"])
+        with _lock:
+            _u = user(state, chat)
+            _u["_chat_type"] = (cb.get("message") or {}).get(
+                "chat", {}).get("type")
+            _seed_delete_now(state, chat)  # Back / any tap deletes
+            save_state(state)
+        if cb.get("data") == "seed:delete":
+            try:
+                send(chat, "🗑️ Seed export deleted. If you saved it, "
+                     "keep it offline and never share it.", WALLET_KB)
+            except Exception:
+                pass
+            return
         frm = cb.get("from") or {}
         with _lock:
             u = user(state, chat)
@@ -5790,6 +6572,12 @@ def process_update(state, upd):
         return
     msg = upd.get("message") or {}
     text_in, chat = msg.get("text"), (msg.get("chat") or {}).get("id")
+    if chat:
+        with _lock:
+            _u = user(state, chat)
+            _u["_chat_type"] = (msg.get("chat") or {}).get("type")
+            _seed_delete_now(state, chat)  # next message deletes
+            save_state(state)
     if msg.get("voice") and chat:
         send(chat, "\U0001f399\ufe0f Voice note received. In-bot transcription "
              "isn't wired yet \u2014 type it as /voice buy $5 of <CA> "
@@ -5808,7 +6596,21 @@ def process_update(state, upd):
             text, keyboard = ("\u26a0\ufe0f Connection hiccup \u2014 "
                               "try again in a few seconds."), MAIN_KB
         save_state(state)
-    if text and text.startswith("\x00EXPORT"):
+    if text and text.startswith("\x00SEED\x00"):
+        try:
+            resp = send(chat, text[len("\x00SEED\x00"):], keyboard)
+            mid = ((resp or {}).get("result") or {}).get("message_id")
+            if mid:
+                with _lock:
+                    _schedule_seed_delete(state, chat, mid)
+                    save_state(state)
+            else:
+                send(chat, "⚠️ Seed shown but auto-delete could not "
+                     "be armed — delete it manually now.", WALLET_KB)
+        except Exception as e:
+            print("seed export send failed:", type(e).__name__,
+                  flush=True)
+    elif text and text.startswith("\x00EXPORT"):
         fname, _, payload = text[len("\x00EXPORT"):].partition("\x00")
         fname = fname.lstrip(":") or "bx-trade-history.csv"
         try:
@@ -6924,10 +7726,10 @@ def selftest():
     _cash7 = _u7["cash"]
     t, k = handle(_st7, _chat7, f"/perps long {SOL} 10 5x")
     check("live perps gated/refused, no fake fill",
-          "perps trade refused" in t and _u7["cash"] == _cash7
+          "gated" in t and _u7["cash"] == _cash7
           and len(_u7["perps"]) == 1)
     t, k = handle(_st7, _chat7, "/perps close 2")
-    check("live perp close also refused", "refused" in t
+    check("live perp close also refused", "gated" in t
           and len(_u7["perps"]) == 1)
     _u7["mode"] = "demo"
     price["v"] = 0.0016  # short 2x liq ~0.001495 -> liquidated
@@ -7169,12 +7971,49 @@ def selftest():
                   not in json.dumps(_st10))
             t, k = handle(_st10, _chat10, "/wallet export")
             check("seed export step 1 warns, delivers nothing",
-                  "step 1 of 2" in t and _seed_back.hex() not in t)
+                  "step 1 of 2" in t and "auto-deletes" in t
+                  and _seed_back.hex() not in t)
             t, k = handle(_st10, _chat10, "EXPORT SEED")
-            check("seed export blocked in chat, secure route explained",
-                  "refused" in t and "one-time authenticated" in t
-                  and _seed_back.hex() not in t
-                  and _b64.b64encode(_seed_back).decode() not in t)
+            check("seed export step 2 final warning, delivers nothing",
+                  "step 2 of 2" in t and "SHOW SEED" in t
+                  and _seed_back.hex() not in t)
+            t, k = handle(_st10, _chat10, "SHOW SEED")
+            check("seed export ephemeral plaintext + warnings + back",
+                  t.startswith("\x00SEED\x00")
+                  and _seed_back.hex() in t
+                  and "Auto-deletes" in t
+                  and "Anyone with these keys" in t
+                  and any(b["callback_data"] == "seed:delete"
+                          for row in k["inline_keyboard"] for b in row)
+                  and _seed_back.hex() not in json.dumps(_st10))
+            t, k = handle(_st10, _chat10, "/wallet export")
+            check("seed export rate-limited after export",
+                  "rate-limited" in t)
+            _u10["seed_export_last"] = 0
+            _u10["_chat_type"] = "group"
+            t, k = handle(_st10, _chat10, "/wallet export")
+            check("seed export refused in group chat",
+                  "private-chat only" in t)
+            _u10["_chat_type"] = "private"
+            _deleted = []
+            _saved_http_seed = http_json
+            globals()["http_json"] = lambda url, payload=None, **kw: \
+                _deleted.append((url, payload)) or {"ok": True}
+            try:
+                _schedule_seed_delete(_st10, _chat10, 424242, ttl=0.05)
+                time.sleep(0.2)
+                check("seed export auto-deletes on timeout",
+                      any("deleteMessage" in u2
+                          and pl["message_id"] == 424242
+                          for u2, pl in _deleted)
+                      and not _u10.get("seed_export_msg"))
+                _schedule_seed_delete(_st10, _chat10, 515151, ttl=60)
+                check("seed export deletes on back/next action",
+                      _seed_delete_now(_st10, _chat10)
+                      and any(pl["message_id"] == 515151
+                              for _, pl in _deleted))
+            finally:
+                globals()["http_json"] = _saved_http_seed
             del os.environ["BX_WALLET_MASTER_KEY"]
         handle(_st10, _chat10, "/mode demo")
         price["v"] = 0.001
@@ -7287,6 +8126,124 @@ def selftest():
         check("live unconfigured status names missing env only",
               "BX_LIVE_EXECUTION" in live_setup_status()
               or "configured" in live_setup_status())
+
+    # --- Live perps: Hyperliquid gated integration (mocked venue) ---
+    check("keccak256 empty vector",
+          _keccak256(b"").hex() == "c5d2460186f7233c927e7db2dcc703c0"
+          "e500b653ca82273b7bfad8045d85a470")
+    check("secp256k1 privkey-1 address vector",
+          _hl_address_from_priv(1)
+          == "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf")
+    _saved_hl_env = {k: os.environ.get(k) for k in (
+        "BX_PERPS_LIVE", "BX_HL_NETWORK", "BX_HL_MAINNET_CONFIRM",
+        "BX_WALLET_MASTER_KEY", "BX_HL_MAX_NOTIONAL_USD",
+        "BX_HL_MAX_LEV")}
+    try:
+        for _k in _saved_hl_env:
+            os.environ.pop(_k, None)
+        check("HL gated off by default (testnet, missing named)",
+              not hl_configured() and hl_network() == "testnet"
+              and "BX_PERPS_LIVE=1" in hl_missing())
+        os.environ["BX_HL_NETWORK"] = "mainnet"
+        check("HL mainnet needs extra confirm gate",
+              any("MAINNET_CONFIRM" in m for m in hl_missing()))
+        if _wallet_crypto():
+            import base64 as _b64h
+            os.environ["BX_PERPS_LIVE"] = "1"
+            os.environ["BX_HL_NETWORK"] = "testnet"
+            os.environ["BX_WALLET_MASTER_KEY"] = _b64h.b64encode(
+                _dummy_master).decode()
+            check("HL configured on testnet with gates satisfied",
+                  hl_configured())
+            _st13, _chat13 = {}, 561
+            _u13 = user(_st13, _chat13)
+            _u13["_chat_id"] = _chat13
+            _u13["mode"] = "live"
+            _u13["wallet"] = wallet_encrypt_seed(
+                _dummy_seed, _chat13, master=_dummy_master)
+            _hl_calls = []
+            _saved_http_hl = http_json
+            def _fake_hl(url, payload=None, timeout=20, attempts=3):
+                _hl_calls.append((url, payload))
+                if url.endswith("/info"):
+                    kind = (payload or {}).get("type")
+                    if kind == "meta":
+                        return {"universe": [
+                            {"name": "BTC", "szDecimals": 5,
+                             "maxLeverage": 40},
+                            {"name": "ETH", "szDecimals": 4,
+                             "maxLeverage": 25}]}
+                    if kind == "allMids":
+                        return {"BTC": "60000", "ETH": "3000"}
+                    if kind == "clearinghouseState":
+                        return {"marginSummary": {
+                                    "accountValue": "500",
+                                    "totalMarginUsed": "0"},
+                                "assetPositions": [{
+                                    "position": {
+                                        "coin": "BTC", "szi": "0.001",
+                                        "entryPx": "59000",
+                                        "unrealizedPnl": "1.0",
+                                        "leverage": {"value": 3}}}]}
+                if url.endswith("/exchange"):
+                    act = payload["action"]
+                    if act["type"] == "updateLeverage":
+                        return {"status": "ok"}
+                    return {"status": "ok", "response": {"data": {
+                        "statuses": [{"filled": {
+                            "totalSz": "0.0005",
+                            "avgPx": "60010"}}]}}}
+                raise RuntimeError("unexpected " + str(url))
+            globals()["http_json"] = _fake_hl
+            try:
+                t, k = handle(_st13, _chat13, "/perps")
+                check("HL live view: address, account, position",
+                      "Hyperliquid testnet" in t
+                      and "Account value $500" in t and "BTC" in t)
+                t, k = handle(_st13, _chat13, "/perps long BTC 10 3x")
+                check("HL prepare: caps + typed CONFIRM PERP gate",
+                      "CONFIRM PERP" in t
+                      and _u13.get("pending_live_perp"))
+                t, k = handle(_st13, _chat13, "yes")
+                check("HL order cancelled without exact phrase",
+                      "cancelled" in t
+                      and not any(u2.endswith("/exchange")
+                                  for u2, _ in _hl_calls))
+                handle(_st13, _chat13, "/perps long BTC 10 3x 20 10")
+                t, k = handle(_st13, _chat13, "CONFIRM PERP")
+                _ex = [pl for u2, pl in _hl_calls
+                       if u2.endswith("/exchange")]
+                check("HL execute: leverage then IOC+TP/SL order, "
+                      "signed, venue status reported",
+                      "venue status: ok" in t and len(_ex) == 2
+                      and _ex[0]["action"]["type"] == "updateLeverage"
+                      and _ex[1]["action"]["grouping"] == "normalTpsl"
+                      and len(_ex[1]["action"]["orders"]) == 3
+                      and _ex[1]["signature"]["v"] in (27, 28))
+                t, k = handle(_st13, _chat13, "/perps long BTC 50 5x")
+                check("HL notional cap refuses prepare",
+                      "exceeds server cap" in t)
+                t, k = handle(_st13, _chat13, "/perps close BTC 50")
+                check("HL close prepare reduce-only gate",
+                      "CLOSE BTC" in t and "CONFIRM PERP" in t)
+                t, k = handle(_st13, _chat13, "CONFIRM PERP")
+                _ex2 = [pl for u2, pl in _hl_calls
+                        if u2.endswith("/exchange")]
+                check("HL close executes reduce-only IOC",
+                      "venue status: ok" in t
+                      and _ex2[-1]["action"]["orders"][0]["r"] is True)
+                _btns = [b["callback_data"] for row in
+                         main_kb(_u13)["inline_keyboard"] for b in row]
+                check("live menu shows Perps when HL configured",
+                      "hub:perps" in _btns and "hub:wallets" in _btns)
+            finally:
+                globals()["http_json"] = _saved_http_hl
+    finally:
+        for _k, _v in _saved_hl_env.items():
+            if _v is None:
+                os.environ.pop(_k, None)
+            else:
+                os.environ[_k] = _v
 
     _bad_names = ("demo " + "bot", "demo " + "trader", "demo-" + "only")
     _src = open(os.path.join(HERE, "telegram_bot.py")).read().lower()

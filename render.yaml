@@ -37,3 +37,16 @@ services:
       # bytes. Losing/rotating it makes generated wallets unrecoverable.
       - key: BX_WALLET_MASTER_KEY
         generateValue: true
+      # Live perps (Hyperliquid) safely gated: testnet default, caps on.
+      # Mainnet requires BX_HL_NETWORK=mainnet AND
+      # BX_HL_MAINNET_CONFIRM=I_UNDERSTAND_MAINNET set by owner.
+      - key: BX_PERPS_LIVE
+        value: "1"
+      - key: BX_HL_NETWORK
+        value: "testnet"
+      - key: BX_HL_MAX_NOTIONAL_USD
+        value: "100"
+      - key: BX_HL_MAX_LEV
+        value: "5"
+      - key: BX_SEED_EXPORT_TTL
+        value: "60"
