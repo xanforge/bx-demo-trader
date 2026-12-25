@@ -395,7 +395,8 @@ HUB_SECTIONS = {
                           ("limit", "⏳ Limit"), ("dca", "🔁 DCA"),
                           ("copy", "🪞 Copy trade"),
                           ("sniper", "🎯 Sniper"),
-                          ("perps", "📈 Perps")]),
+                          ("perps", "📈 Perps"),
+                          ("exits", "🪜 Exit ladder")]),
     "portfolio": ("💼 Portfolio", [("portfolio", "💼 Portfolio"),
                                   ("positions", "📊 Positions"),
                                   ("wallets", "👛 Wallets"),
@@ -1198,6 +1199,7 @@ def fresh_user():
             "mev_protect": True, "price_alerts": [],
             "ref_earnings_usd": 0.0, "platform_fees_usd": 0.0,
             "live_positions": {}, "launch_draft": {},
+            "exit_plans": {}, "exit_auto": False,
             "sniper_live": {}, "whale_state": {},
             "user_id": None, "username": "", "first_seen": None,
             "last_seen": None, "messages": 0,
@@ -4050,7 +4052,8 @@ def _token_balance_raw(owner_b58, mint):
     return total
 
 
-def live_trade_prepare(u, chat_id, side, ca, usd=None, pct=None):
+def live_trade_prepare(u, chat_id, side, ca, usd=None, pct=None,
+                       raw=None):
     """Quote + simulate a live Solana spot trade; stores pending trade
     for the ✅ Confirm button. Returns (text, kb). No broadcast here."""
     if not live_configured():
@@ -4080,9 +4083,17 @@ def live_trade_prepare(u, chat_id, side, ca, usd=None, pct=None):
             if bal <= 0:
                 return ("🔴 LIVE — no on-chain balance of that token "
                         "in your wallet. Nothing sent."), MODE_KB
-            amount_raw = int(bal * pct / 100)
+            if raw is not None:
+                # Exact raw amount (exit ladder rungs = % of the
+                # armed amount, not % of the shrinking balance).
+                amount_raw = int(min(int(raw), bal))
+                size_txt = (f"{amount_raw} raw units "
+                            f"({100.0 * amount_raw / bal:.1f}% of "
+                            "on-chain balance)")
+            else:
+                amount_raw = int(bal * pct / 100)
+                size_txt = f"{pct:.0f}% of on-chain balance"
             in_mint, out_mint = ca, SOL_MINT
-            size_txt = f"{pct:.0f}% of on-chain balance"
         if amount_raw <= 0:
             return "🔴 LIVE — amount too small. Nothing sent.", MODE_KB
         slippage_bps = int(min(5000, max(10, u.get("slippage_pct", 15) * 100)))
@@ -4132,9 +4143,11 @@ def live_trade_execute(u, chat_id):
     if not seed:
         return ("🔴 LIVE — wallet could not be decrypted server-side "
                 "(master key mismatch?). Nothing broadcast."), MODE_KB
+    _out_raw = 0
     try:
         quote = _jupiter_quote(pend["in_mint"], pend["out_mint"],
                                pend["amount_raw"], pend["slippage_bps"])
+        _out_raw = int(quote.get("outAmount") or 0)
         tx = _jupiter_swap_tx(quote, w["address"], u)
         ok, detail = _simulate_tx(tx)
         if not ok:
@@ -4172,6 +4185,7 @@ def live_trade_execute(u, chat_id):
     except Exception:
         pass
     _fee = record_live_fee(u, pend.get("usd") or 0)
+    _exit_note = ""
     if pend["side"] == "buy" and "FAILED" not in status:
         _lp = u.setdefault("live_positions", {})
         _entry = {"usd": pend.get("usd") or 0, "t": int(time.time())}
@@ -4184,6 +4198,32 @@ def live_trade_execute(u, chat_id):
         except Exception:
             pass
         _lp[pend["ca"]] = _entry
+        # Exit-ladder auto-arm (only if the user armed auto-exit
+        # with the ✅ button; capped; never blocks the buy itself).
+        if u.get("exit_auto") and gated_configured("exits"):
+            _usd = pend.get("usd") or 0
+            if pend["ca"] in (u.get("exit_plans") or {}):
+                _exit_note = ("\n🪜 Exit ladder already armed on "
+                              "this token — left as-is.")
+            elif _usd and _usd <= exit_cap_usd() \
+                    and _entry.get("price_buy") and _out_raw > 0:
+                u.setdefault("exit_plans", {})[pend["ca"]] = {
+                    "entry": float(_entry["price_buy"]), "sym": "?",
+                    "orig_raw": int(_out_raw), "sold_raw": 0,
+                    "rungs_done": [], "trail_pct": 0,
+                    "peak": float(_entry["price_buy"]),
+                    "last_price": float(_entry["price_buy"]),
+                    "wallet": w["address"], "fails": 0,
+                    "retry_after": 0, "armed_t": int(time.time())}
+                _exit_note = ("\n🪜 Exit ladder auto-armed: 50% @2x "
+                              "· 20% @5x · 15% @10x · 10% @25x · "
+                              "5% moonbag · SL −50%. /exits to "
+                              "monitor, /exits off = kill switch.")
+            else:
+                _exit_note = (f"\n🪜 Exit ladder NOT auto-armed "
+                              f"(buy over ${exit_cap_usd():g} cap "
+                              "or no entry price). /exits arm <CA> "
+                              "to arm manually.")
     elif pend["side"] == "sell" and (pend.get("pct") or 0) >= 100:
         (u.get("live_positions") or {}).pop(pend["ca"], None)
     u["history"].append({"t": int(time.time()),
@@ -4193,7 +4233,7 @@ def live_trade_execute(u, chat_id):
                          "pnl": 0, "fee": _fee, "sig": sig})
     return (f"🔴 LIVE {pend['side'].upper()} {status}.\n"
             f"Signature:\n{code(sig)}\n"
-            f"https://solscan.io/tx/{sig}"), MODE_KB
+            f"https://solscan.io/tx/{sig}" + _exit_note), MODE_KB
 
 
 
@@ -4818,6 +4858,7 @@ GATED_FEATURES = (
     ("withdraw", "BX_WITHDRAW_LIVE"), ("bridge", "BX_BRIDGE_LIVE"),
     ("perps", "BX_PERPS_LIVE"), ("limit", "BX_LIMIT_LIVE"),
     ("dca", "BX_DCA_LIVE"), ("copy", "BX_COPY_LIVE"),
+    ("exits", "BX_EXIT_LIVE"),
 )
 
 
@@ -4864,7 +4905,8 @@ def gated_status_text():
                  f"bridge ${_env_cap('BX_BRIDGE_MAX_USD', 100, 1000):g}"
                  f" · order ${_env_cap('BX_ORDER_MAX_USD', 100, 1000):g}"
                  f" · copy ${_env_cap('BX_COPY_MAX_USD', 50, 500):g}/day"
-                 f" · perps notional ${_env_cap("BX_HL_MAX_NOTIONAL_USD", 100, 1000):g}")
+                 f" · perps notional ${_env_cap("BX_HL_MAX_NOTIONAL_USD", 100, 1000):g}"
+                 f" · exit-arm ${_env_cap('BX_EXIT_MAX_USD', 100, 1000):g}")
     return "\n".join(lines)
 
 
@@ -5361,10 +5403,12 @@ def live_order_confirm(u):
             f"L{order['id']} cancels."), HUB_KB
 
 
-def live_spot_execute_direct(u, chat_id, side, ca, usd=None, pct=None):
-    """Authorized execution (limit/DCA/copy): prepare+execute, no
+def live_spot_execute_direct(u, chat_id, side, ca, usd=None, pct=None,
+                             raw=None):
+    """Authorized execution (limit/DCA/copy/exits): prepare+execute, no
     per-trade ✅ Confirm button — authorization was the order confirm."""
-    text, _ = live_trade_prepare(u, chat_id, side, ca, usd=usd, pct=pct)
+    text, _ = live_trade_prepare(u, chat_id, side, ca, usd=usd,
+                                 pct=pct, raw=raw)
     if not u.get("pending_live_trade"):
         return text
     u["pending_input"] = ""
@@ -5599,7 +5643,7 @@ def hub_view(u):
             label.split(" ", 1)[-1] for _, label in feats))
     lines.append("Live features are env-gated + capped + button-"
                  "confirm: withdraw, bridge, multi-wallet, perps, "
-                 "limit, DCA, copy. Demo is the default; live needs "
+                 "limit, DCA, copy, exits. Demo is the default; live needs "
                  "/mode live + the ✅ Confirm button. Never send keys/"
                  "seed phrases in chat.\n" + gated_status_text())
     return "\n".join(lines), HUB_KB
@@ -5704,6 +5748,8 @@ def hub_route(state, chat_id, u, feature):
                 f"{'ON' if u.get('wick') else 'off'}\n"
                 "/preset · /setamount 5 · /mode · /trail 30 · "
                 "/breakeven · /antirug · /wick"), SETTINGS_KB
+    if feature == "exits":
+        return exits_view(u)
     if feature == "sniper":
         sn = u.get("sniper") or {}
         return (f"🎯 Sniper / new pairs · {mode_label(u)}\n"
@@ -5789,6 +5835,10 @@ HELP = ("✦ BX Trader — multi-chain trading bot.\n"
         "/pnl amount · /pnl pct · /pnl x — card shows ONE figure "
         "(select buttons under the card too; card regenerates)\n"
         "/sell <CA> [pct] — sell pct% (default 100)\n"
+        "/exits — exit ladder status · /exits arm <CA> [entry] "
+        "[trail <pct>] arms it on a live position (50% @2x · 20% "
+        "@5x · 15% @10x · 10% @25x · 5% moonbag · SL −50%) · "
+        "/exits auto on|off · /exits off = kill switch\n"
         "/journal — journal card (trades/win rate/PnL/streak) · "
         "/export — trade history CSV\n"
         "/risk — Risk Desk: concentration, TP/SL distance, $ at risk\n"
@@ -5801,7 +5851,8 @@ HELP = ("✦ BX Trader — multi-chain trading bot.\n"
         "Live gated+capped: /wallet new|switch|list|export · "
         "/withdraw <addr> <SOL> · /bridge sol|usdc <amt> <chain> "
         "<evmAddr> [usdc] · /perps (Hyperliquid) · live /limit /dca "
-        "(✅ Confirm button) · /copy live <wallet> <usd> · /gated status\n"
+        "(✅ Confirm button) · /copy live <wallet> <usd> · /exits arm "
+        "<CA> · /gated status\n"
         "/fees /history /bundler <CA> /import /alertprice /language "
 "/cardtheme /priority /health /support /launch /backup /tax\n"
 "/reset — wipe demo\n\n"
@@ -5846,12 +5897,14 @@ def confirm_action(u, chat_id, action):
                 "wallet_generate", "wallet_export",
                 "wallet_export_show", "confirm_withdraw",
                 "confirm_bridge", "confirm_order", "confirm_copy",
-                "live_perp", "live_trade", "confirm_sniper"):
+                "live_perp", "live_trade", "confirm_sniper",
+                "confirm_exits"):
             u["pending_input"] = ""
         for _k in ("pending_withdraw", "pending_bridge",
                    "pending_live_order", "pending_copy_live",
                    "pending_live_perp", "pending_live_trade",
-                   "pending_wallet_name", "pending_sniper_live"):
+                   "pending_wallet_name", "pending_sniper_live",
+                   "pending_exit"):
             u.pop(_k, None)
         return ("✖️ Cancelled — nothing executed.",
                 main_kb(u))
@@ -5879,6 +5932,8 @@ def confirm_action(u, chat_id, action):
                  lambda: copy_live_confirm(u)),
         "sniper": ("confirm_sniper",
                    lambda: sniper_live_confirm(u)),
+        "exits": ("confirm_exits",
+                  lambda: exit_arm_confirm(u, chat_id)),
     }
     if action in routes and pend == routes[action][0]:
         u["pending_input"] = ""
@@ -5934,7 +5989,7 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
             "wallet_generate", "wallet_export", "wallet_export_show",
             "confirm_withdraw", "confirm_bridge", "confirm_order",
             "confirm_copy", "live_perp", "live_trade",
-            "confirm_sniper"):
+            "confirm_sniper", "confirm_exits"):
         if not text.strip().startswith("/"):
             return ("👆 Tap the ✅ Confirm button to proceed, or "
                     "✖️ Cancel — typing no longer confirms."), confirm_kb(
@@ -5947,13 +6002,15 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
                      "confirm_copy": "copy",
                      "live_perp": "perp",
                      "confirm_sniper": "sniper",
+                     "confirm_exits": "exits",
                      "live_trade": "trade"}[u["pending_input"]],
                     "Confirm")
         # command cancels the pending confirmation
         u["pending_input"] = ""
         for _k in ("pending_withdraw", "pending_bridge",
                    "pending_live_order", "pending_copy_live",
-                   "pending_live_perp", "pending_live_trade"):
+                   "pending_live_perp", "pending_live_trade",
+                   "pending_exit"):
             u.pop(_k, None)
     if u.get("pending_input") == "addbalance":
         if text.strip().startswith("/"):
@@ -6012,6 +6069,8 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         return bridge_cmd(u, chat_id, args)
     if cmd == "/gated":
         return gated_status_text(), HUB_KB
+    if cmd in ("/exits", "/exit", "/ladder"):
+        return exits_cmd(u, chat_id, args)
     if cmd == "/perps":
         return perps_cmd(u, args)
     if cmd in ("/portfolio", "/rewards", "/wallets", "/wallet",
@@ -6393,6 +6452,14 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
         elif key == "margin" and val in ("isolated", "cross"):
             ps["margin_mode"] = val
         return perp_settings_view(u)
+    if data == "exits:view":
+        return exits_view(u)
+    if data == "exits:off":
+        return exits_cmd(u, chat_id, ["off"])
+    if data == "exits:auto":
+        return exits_cmd(u, chat_id, ["auto", "on"])
+    if data == "exits:autooff":
+        return exits_cmd(u, chat_id, ["auto", "off"])
     if data == "m:mode":
         return mode_view(u)
     if data == "mode:demo":
@@ -6706,7 +6773,8 @@ def auto_sell_loop(state):
                 for _fn in (lambda: check_price_alerts(u),
                             lambda: check_whales(u, int(chat_id)),
                             lambda: check_antirug_live(u, int(chat_id)),
-                            lambda: check_sniper_live(u, int(chat_id))):
+                            lambda: check_sniper_live(u, int(chat_id)),
+                            lambda: check_exit_plans(u, int(chat_id))):
                     try:
                         for _msg in _fn():
                             changed = True
@@ -7632,6 +7700,7 @@ COMMANDS = [
     {"command": "tracker", "description": "Wallet tracker (public addresses)"},
     {"command": "gas", "description": "Gas / slippage / MEV settings"},
     {"command": "multiwallet", "description": "Multi-wallet: encrypted wallets, active switch"},
+    {"command": "exits", "description": "Exit ladder: /exits arm <CA>, auto, off"},
     {"command": "reset", "description": "Reset demo book to $100"},
 ] + FEATURE_COMMANDS
 
@@ -8351,6 +8420,439 @@ def check_antirug_live(u, chat_id):
                     f"({'liquidity collapse' if rug else 'price -50%'}):\n{out}")
         if "broadcast" in out or "confirmed" in out or "finalized" in out:
             u["live_positions"].pop(ca, None)
+    return msgs
+
+
+# ---------- Live exit engine: sell ladder + stop + trailing ----------
+# Demo positions already run the ladder in auto_sell_loop. Live Solana
+# positions previously had no TP/SL exit (anti-rug full-exit only).
+# /exits arms the standard ladder on a live position: 50% @2x, 20% @5x,
+# 15% @10x, 10% @25x of the ORIGINAL on-chain balance captured at arm
+# time, final 5% moonbag rides unmanaged, stop-loss sells the remainder
+# at -50% from entry, optional trailing stop from peak. Gates: live mode
+# + BX_EXIT_LIVE=1 + live execution configured + generated wallet +
+# ✅ Arm button. Position value at arm must be <= BX_EXIT_MAX_USD
+# (default $100, hard $1000). Kill switch: /exits off (instant, no
+# confirm needed to stop). Idempotent: a rung is marked done only after
+# a broadcast/confirmed sell, sold_raw accounting caps total sold at the
+# armed amount, failures back off 120s and disable the plan after 3.
+# Plans bind to the wallet they were armed on; switching wallets pauses
+# them. No fake fills: venue/RPC output is reported verbatim.
+
+EXIT_RUNGS = ((2.0, 50.0), (5.0, 20.0), (10.0, 15.0), (25.0, 10.0))
+EXIT_SL_MULT = 0.5
+
+
+def exit_cap_usd():
+    return _env_cap("BX_EXIT_MAX_USD", 100, 1000)
+
+
+def _exit_success(out):
+    return ("FAILED" not in out
+            and any(w in out for w in ("broadcast", "confirmed",
+                                       "finalized")))
+
+
+def exits_kb(u):
+    rows = [[("🔄 Refresh exits", "exits:view"),
+             ("🛑 Disarm all", "exits:off")]]
+    if mode_of(u) == "live":
+        rows.append([("🤖 Auto-arm: "
+                      + ("ON — tap to turn off" if u.get("exit_auto")
+                         else "off — tap to arm"),
+                      "exits:autooff" if u.get("exit_auto")
+                      else "exits:auto")])
+    rows.append([("🧭 Hub", "m:hub"), ("⬅️ Menu", "m:menu")])
+    return kb(rows)
+
+
+def _exit_plan_line(ca, plan, wallet_addr):
+    done = plan.get("rungs_done") or []
+    rungs = " · ".join(
+        f"{'✓' if i in done else '○'}{pct:.0f}%@{mult:g}x"
+        for i, (mult, pct) in enumerate(EXIT_RUNGS))
+    sold_pct = (100.0 * plan.get("sold_raw", 0) / plan["orig_raw"]
+                if plan.get("orig_raw") else 0)
+    last = plan.get("last_price") or 0
+    mult_txt = (f" · now {last / plan['entry']:.2f}x"
+                if last and plan.get("entry") else "")
+    state = ""
+    if plan.get("fails", 0) >= 3:
+        state = " · ⛔ disabled after 3 failed sells — /exits off, re-arm"
+    elif wallet_addr and plan.get("wallet") != wallet_addr:
+        state = " · ⏸️ paused (armed on another wallet)"
+    trail = (f" · trail {plan['trail_pct']:g}% from peak"
+             if plan.get("trail_pct") else "")
+    return (f"🪜 ${plan.get('sym', '?')} entry "
+            f"{_fmt_price(plan['entry'])}{mult_txt} · sold "
+            f"{sold_pct:.0f}% of armed amount\n   {rungs} · 5% moonbag "
+            f"· SL −50%{trail}{state}\n   {code(ca)}")
+
+
+def exits_view(u):
+    if mode_of(u) != "live":
+        lines = ["🪜 Exit ladder · 🟢 DEMO (paper)",
+                 "Demo positions run the ladder automatically every "
+                 "15s: 50% @2x · 20% @5x · 15% @10x · 10% @25x · "
+                 "5% moonbag · SL −50% (preset may change rungs)."]
+        if not u["positions"]:
+            lines.append("No open demo positions. Buy one and its "
+                         "ladder state shows here.")
+        for pos in u["positions"].values():
+            price = pos.get("price", pos["avg"])
+            mult = price / pos["avg"] if pos.get("avg") else 0
+            rungs = " · ".join(
+                f"{'✓' if pos.get(f'tp{i}') else '○'}TP{i}"
+                for i in (1, 2, 3, 4))
+            lines.append(f"• ${pos['sym']} [{pos['chain']}] "
+                         f"{mult:.2f}x · {rungs}")
+        lines.append("Live positions: /mode live, then /exits arm "
+                     "<CA> arms the same ladder on-chain (gated + "
+                     "capped + ✅ Arm button).")
+        return "\n".join(lines), exits_kb(u)
+    plans = u.get("exit_plans") or {}
+    wallet_addr = (u.get("wallet") or {}).get("address")
+    lines = ["🪜 Exit ladder · 🔴 LIVE",
+             f"Gate BX_EXIT_LIVE: "
+             f"{'✅ configured' if gated_configured('exits') else '⛔ not configured'}"
+             f" · arm cap ${exit_cap_usd():g} position value · "
+             f"auto-arm new buys: {'ON' if u.get('exit_auto') else 'off'}",
+             "Ladder: 50% @2x · 20% @5x · 15% @10x · 10% @25x of the "
+             "armed amount · 5% moonbag rides · SL −50% sells the "
+             "remainder. Checked every 15s while the bot is awake."]
+    if plans:
+        for ca, plan in plans.items():
+            lines.append(_exit_plan_line(ca, plan, wallet_addr))
+    else:
+        lines.append("No armed exit plans.")
+    tracked = [ca for ca in (u.get("live_positions") or {})
+               if ca not in plans]
+    if tracked:
+        lines.append("Tracked live buys without a ladder: "
+                     + ", ".join(code(ca) for ca in tracked[:5]))
+    lines += ["/exits arm <CA> [entryPriceUsd] [trail <pct>] — arm "
+              "(entry defaults to your tracked buy price, else "
+              "current price)",
+              "/exits auto on|off — auto-arm ladder on new live buys",
+              "/exits off [CA] — 🛑 kill switch (instant)"]
+    return "\n".join(lines), exits_kb(u)
+
+
+def exit_arm_prepare(u, chat_id, ca, entry=None, trail_pct=0):
+    if mode_of(u) != "live":
+        return exits_view(u)
+    if not gated_configured("exits"):
+        return _gated_refusal(u, "exits", "live exit ladder")
+    w = u.get("wallet")
+    if not w:
+        return ("🔴 LIVE — no wallet yet. Generate one first: "
+                "Wallets → Generate wallet (✅ Confirm button), "
+                "then fund it with SOL."), WALLET_KB
+    if not ca or ca.startswith("0x") or not is_ca(ca):
+        return ("Usage: /exits arm <solanaCA> [entryPriceUsd] "
+                "[trail <pct>] — live exit ladder is Solana-only."
+                ), exits_kb(u)
+    if ca in (u.get("exit_plans") or {}):
+        return ("🪜 A ladder is already armed on that token. "
+                "/exits shows it · /exits off <CA> disarms first."
+                ), exits_kb(u)
+    try:
+        bal_raw = _token_balance_raw(w["address"], ca)
+        supply = _rpc("getTokenSupply", [ca]) or {}
+        decimals = int(((supply.get("value") or {})
+                        .get("decimals")) or 0)
+    except Exception as e:
+        return (f"🪜 Could not read on-chain balance "
+                f"({type(e).__name__}). Nothing armed."), exits_kb(u)
+    if bal_raw <= 0:
+        return ("🪜 No on-chain balance of that token in your "
+                "active wallet. Nothing armed."), exits_kb(u)
+    p = None
+    try:
+        p = best_pair(ca, chain="solana")
+    except Exception:
+        p = None
+    price = float(p["priceUsd"]) if p and p.get("priceUsd") else 0
+    sym = ((p or {}).get("baseToken") or {}).get("symbol", "?")
+    entry_src = "your price"
+    if not entry:
+        tracked = (u.get("live_positions") or {}).get(ca) or {}
+        if tracked.get("price_buy"):
+            entry, entry_src = float(tracked["price_buy"]), \
+                "tracked buy price"
+        elif price:
+            entry, entry_src = price, "current price (no tracked buy)"
+    if not entry or entry <= 0 or not price:
+        return ("🪜 No reliable price for that token yet — ladder "
+                "needs an entry and a live price. Nothing armed."
+                ), exits_kb(u)
+    ui_amt = bal_raw / (10 ** decimals)
+    value = ui_amt * price
+    if value > exit_cap_usd():
+        return (f"🪜 Position value ~${value:,.2f} is over the "
+                f"${exit_cap_usd():g} exit-arm cap "
+                f"(BX_EXIT_MAX_USD). Nothing armed — sell down "
+                f"manually or raise the server cap deliberately."
+                ), exits_kb(u)
+    u["pending_exit"] = {"ca": ca, "entry": float(entry),
+                         "trail_pct": float(trail_pct or 0),
+                         "orig_raw": int(bal_raw), "sym": sym,
+                         "wallet": w["address"],
+                         "t": int(time.time())}
+    u["pending_input"] = "confirm_exits"
+    trail_txt = (f" · trailing stop {trail_pct:g}% from peak "
+                 f"(sells remainder incl. moonbag)"
+                 if trail_pct else "")
+    return (f"🪜 Arm exit ladder on ${sym}?\n"
+            f"Entry {_fmt_price(entry)} ({entry_src}) · now "
+            f"{_fmt_price(price)} ({price / entry:.2f}x) · holding "
+            f"~${value:,.2f} (cap ${exit_cap_usd():g})\n"
+            f"Sells of the armed amount: 50% @2x · 20% @5x · "
+            f"15% @10x · 10% @25x · 5% moonbag rides unmanaged · "
+            f"SL −50% sells the remainder{trail_txt}.\n"
+            f"Checked every 15s while the bot is awake; each sell "
+            f"re-quotes via Jupiter with your slippage cap. "
+            f"Kill switch anytime: /exits off.\n"
+            f"{code(ca)}\n"
+            "⚠️ Real funds, automated sells. Tap ✅ Arm exit "
+            "ladder, or ✖️ Cancel."), confirm_kb("exits",
+                                                 "Arm exit ladder")
+
+
+def exit_arm_confirm(u, chat_id):
+    pend = u.pop("pending_exit", None)
+    if not pend:
+        return "🪜 No pending exit setup. Start with /exits.", \
+            exits_kb(u)
+    if mode_of(u) != "live" or not gated_configured("exits"):
+        return _gated_refusal(u, "exits", "live exit ladder")
+    if pend.get("auto"):
+        if not u.get("wallet"):
+            return ("🔴 LIVE — generate a wallet first (Wallets → "
+                    "Generate wallet)."), WALLET_KB
+        u["exit_auto"] = True
+        return ("🤖 Auto-arm ON: every new live buy at or under the "
+                f"${exit_cap_usd():g} cap gets the exit ladder "
+                "(50% @2x · 20% @5x · 15% @10x · 10% @25x · 5% "
+                "moonbag · SL −50%) armed at its buy price. "
+                "/exits auto off or 🛑 Disarm all stops it."
+                ), exits_kb(u)
+    w = u.get("wallet") or {}
+    if w.get("address") != pend.get("wallet"):
+        return ("🪜 Active wallet changed since arming started — "
+                "nothing armed. Re-run /exits arm <CA>.",
+                ), exits_kb(u)
+    if time.time() - pend.get("t", 0) > 600:
+        return ("🪜 Arm request expired (>10 min). Re-run "
+                "/exits arm <CA>. Nothing armed."), exits_kb(u)
+    try:
+        bal_raw = _token_balance_raw(w["address"], pend["ca"])
+    except Exception as e:
+        return (f"🪜 Balance re-check failed ({type(e).__name__}). "
+                "Nothing armed."), exits_kb(u)
+    if bal_raw <= 0:
+        return ("🪜 Balance is now zero — nothing armed.",
+                ), exits_kb(u)
+    plans = u.setdefault("exit_plans", {})
+    if pend["ca"] in plans:
+        return ("🪜 A ladder is already armed on that token.",
+                ), exits_kb(u)
+    plans[pend["ca"]] = {
+        "entry": pend["entry"], "sym": pend.get("sym", "?"),
+        "orig_raw": int(min(pend["orig_raw"], bal_raw)),
+        "sold_raw": 0, "rungs_done": [],
+        "trail_pct": pend.get("trail_pct", 0),
+        "peak": pend["entry"], "last_price": 0,
+        "wallet": pend["wallet"], "fails": 0, "retry_after": 0,
+        "armed_t": int(time.time())}
+    return (f"🪜 Exit ladder ARMED on ${pend.get('sym', '?')} — "
+            f"entry {_fmt_price(pend['entry'])} · 50% @2x · 20% "
+            f"@5x · 15% @10x · 10% @25x · 5% moonbag · SL −50%."
+            f"\n{code(pend['ca'])}\n/exits to monitor · "
+            f"/exits off is the kill switch."), exits_kb(u)
+
+
+def exits_cmd(u, chat_id, args):
+    if not args:
+        return exits_view(u)
+    sub = args[0].lower()
+    if sub == "off":
+        plans = u.setdefault("exit_plans", {})
+        if len(args) > 1:
+            ca = args[1]
+            if plans.pop(ca, None) is None:
+                return "🪜 No armed ladder on that CA.", exits_kb(u)
+            return ("🛑 Exit ladder disarmed for that token. "
+                    "Position untouched."), exits_kb(u)
+        n = len(plans)
+        plans.clear()
+        u["exit_auto"] = False
+        return (f"🛑 Kill switch: {n} exit plan(s) disarmed, "
+                "auto-arm off. Positions untouched."), exits_kb(u)
+    if sub == "auto":
+        if len(args) > 1 and args[1].lower() == "off":
+            u["exit_auto"] = False
+            return ("🤖 Auto-arm off. Already-armed ladders keep "
+                    "running — /exits off disarms those too."
+                    ), exits_kb(u)
+        if mode_of(u) != "live":
+            return exits_view(u)
+        if not gated_configured("exits"):
+            return _gated_refusal(u, "exits", "live exit ladder")
+        u["pending_exit"] = {"auto": True, "t": int(time.time())}
+        u["pending_input"] = "confirm_exits"
+        return ("🤖 Auto-arm the exit ladder on every new live buy "
+                f"at or under ${exit_cap_usd():g}? Ladder: 50% @2x "
+                "· 20% @5x · 15% @10x · 10% @25x · 5% moonbag · "
+                "SL −50%, entry = buy price. Buys over the cap are "
+                "skipped and reported. Kill switch: /exits off.\n"
+                "⚠️ Real funds, automated sells. Tap ✅ Arm "
+                "auto-exit, or ✖️ Cancel."), confirm_kb(
+                    "exits", "Arm auto-exit")
+    if sub == "arm":
+        if len(args) < 2:
+            return ("Usage: /exits arm <solanaCA> [entryPriceUsd] "
+                    "[trail <pct>]"), exits_kb(u)
+        ca, entry, trail_pct = args[1], None, 0.0
+        rest = args[2:]
+        i = 0
+        while i < len(rest):
+            tok = rest[i].lower()
+            if tok == "trail" and i + 1 < len(rest):
+                try:
+                    trail_pct = float(rest[i + 1].rstrip("%"))
+                except ValueError:
+                    return "Trail must be a percent, e.g. trail 25.", \
+                        exits_kb(u)
+                if not (5 <= trail_pct <= 90):
+                    return "Trail must be between 5% and 90%.", \
+                        exits_kb(u)
+                i += 2
+            else:
+                try:
+                    entry = float(rest[i].lstrip("$"))
+                except ValueError:
+                    return ("Usage: /exits arm <solanaCA> "
+                            "[entryPriceUsd] [trail <pct>]",
+                            ), exits_kb(u)
+                if entry <= 0:
+                    return "Entry price must be over $0.", exits_kb(u)
+                i += 1
+        return exit_arm_prepare(u, chat_id, ca, entry, trail_pct)
+    return ("Usage: /exits · /exits arm <CA> [entry] [trail <pct>] "
+            "· /exits auto on|off · /exits off [CA]"), exits_kb(u)
+
+
+def _exit_sell(u, chat_id, ca, plan, raw, label):
+    """One ladder sell. Returns (ok, message). Marks nothing itself —
+    caller records rung/sold only on ok (idempotent retries)."""
+    raw = int(min(raw, plan["orig_raw"] - plan.get("sold_raw", 0)))
+    if raw <= 0:
+        return True, ""
+    plan["last_try"] = int(time.time())
+    out = live_spot_execute_direct(u, chat_id, "sell", ca, raw=raw)
+    ok = _exit_success(out)
+    sym = plan.get("sym", "?")
+    if ok:
+        plan["sold_raw"] = plan.get("sold_raw", 0) + raw
+        plan["fails"] = 0
+        sold_pct = 100.0 * plan["sold_raw"] / plan["orig_raw"]
+        return True, (f"🪜 {label}: ${sym} sold — {sold_pct:.0f}% "
+                      f"of armed amount banked so far.\n{out}")
+    plan["fails"] = plan.get("fails", 0) + 1
+    plan["retry_after"] = int(time.time()) + 120
+    tail = ("\n⛔ Plan disabled after 3 failed sells — check the "
+            "wallet/position, then /exits off and re-arm."
+            if plan["fails"] >= 3 else
+            "\nWill retry in ~2 min; rung not marked done.")
+    return False, (f"⚠️ {label} sell FAILED for ${sym} — no fill "
+                   f"claimed, nothing marked sold.\n{out}{tail}")
+
+
+def check_exit_plans(u, chat_id):
+    """Background ladder check (15s loop). Live + gated + armed only.
+    Skips while a user confirmation is pending so an automated sell
+    never clobbers a trade the user is about to confirm."""
+    msgs = []
+    if mode_of(u) != "live" or not gated_configured("exits"):
+        return msgs
+    if u.get("pending_live_trade") or u.get("pending_input") in (
+            "live_trade", "confirm_withdraw", "confirm_bridge",
+            "confirm_order", "confirm_copy", "live_perp",
+            "confirm_sniper", "confirm_exits"):
+        return msgs
+    wallet_addr = (u.get("wallet") or {}).get("address")
+    plans = u.get("exit_plans") or {}
+    for ca, plan in list(plans.items()):
+        try:
+            if plan.get("fails", 0) >= 3:
+                continue
+            if not wallet_addr or plan.get("wallet") != wallet_addr:
+                continue  # paused: armed on another wallet
+            if time.time() < plan.get("retry_after", 0):
+                continue
+            p = best_pair(ca, chain="solana")
+            if not p or not p.get("priceUsd"):
+                continue
+            price = float(p["priceUsd"])
+            entry = float(plan["entry"])
+            if entry <= 0 or price <= 0:
+                continue
+            plan["last_price"] = price
+            plan["peak"] = max(plan.get("peak", price), price)
+            mult = price / entry
+            sym = plan.get("sym", "?")
+            remaining = plan["orig_raw"] - plan.get("sold_raw", 0)
+            if remaining <= 0:
+                plans.pop(ca, None)
+                continue
+            # Stop-loss first: sell the whole remainder.
+            if mult <= EXIT_SL_MULT:
+                ok, msg = _exit_sell(
+                    u, chat_id, ca, plan, remaining,
+                    f"🛑 SL −50% ({mult:.2f}x)")
+                if msg:
+                    msgs.append(msg)
+                if ok:
+                    plans.pop(ca, None)
+                    (u.get("live_positions") or {}).pop(ca, None)
+                continue
+            # Trailing stop from peak (only after +20% run-up).
+            trail = plan.get("trail_pct") or 0
+            if (trail and plan["peak"] >= entry * 1.2
+                    and price <= plan["peak"] * (1 - trail / 100)):
+                ok, msg = _exit_sell(
+                    u, chat_id, ca, plan, remaining,
+                    f"🪂 Trailing stop {trail:g}% from peak "
+                    f"({mult:.2f}x)")
+                if msg:
+                    msgs.append(msg)
+                if ok:
+                    plans.pop(ca, None)
+                    (u.get("live_positions") or {}).pop(ca, None)
+                continue
+            # Ladder rungs, in order; stop at first failure.
+            done = plan.setdefault("rungs_done", [])
+            for i, (rung_mult, pct) in enumerate(EXIT_RUNGS):
+                if i in done or mult < rung_mult:
+                    continue
+                raw = int(plan["orig_raw"] * pct / 100)
+                ok, msg = _exit_sell(
+                    u, chat_id, ca, plan, raw,
+                    f"🎯 TP{i + 1} {rung_mult:g}x ({mult:.2f}x) "
+                    f"— {pct:.0f}% rung")
+                if msg:
+                    msgs.append(msg)
+                if not ok:
+                    break
+                done.append(i)
+            if len(done) >= len(EXIT_RUNGS):
+                plans.pop(ca, None)
+                msgs.append(f"🌙 ${sym} ladder complete — final 5% "
+                            "moonbag rides unmanaged. /sell <CA> "
+                            "anytime to exit it manually.")
+        except Exception:
+            continue
     return msgs
 
 
@@ -10246,7 +10748,7 @@ def selftest():
     _gated_env_keys = ("BX_LIVE_EXECUTION", "BX_WALLET_MASTER_KEY",
                        "BX_WITHDRAW_LIVE", "BX_BRIDGE_LIVE",
                        "BX_PERPS_LIVE", "BX_LIMIT_LIVE", "BX_DCA_LIVE",
-                       "BX_COPY_LIVE", "BX_MAX_WALLETS")
+                       "BX_COPY_LIVE", "BX_EXIT_LIVE", "BX_MAX_WALLETS")
     _saved_gated_env = {k: os.environ.get(k) for k in _gated_env_keys}
     try:
         for _k in _gated_env_keys:
@@ -10514,6 +11016,184 @@ def selftest():
         check("rate limit trips after limit", _rl[-1] and not _rl[0])
     finally:
         for _k, _v in _saved_env.items():
+            if _v is None:
+                os.environ.pop(_k, None)
+            else:
+                os.environ[_k] = _v
+
+    # --- Live exit engine: ladder + SL + trailing (mocked chain) ---
+    _ex_env = {k: os.environ.get(k) for k in
+               ("BX_LIVE_EXECUTION", "BX_WALLET_MASTER_KEY",
+                "BX_EXIT_LIVE", "BX_EXIT_MAX_USD")}
+    _ex_saved = {k: globals()[k] for k in
+                 ("_token_balance_raw", "_rpc", "best_pair",
+                  "live_spot_execute_direct", "live_configured")}
+    _ex_ca = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
+    _ex_bal, _ex_price, _ex_sells, _ex_ok = [1_000_000], [0.001], [], [True]
+    try:
+        os.environ["BX_LIVE_EXECUTION"] = "1"
+        os.environ["BX_WALLET_MASTER_KEY"] = "x" * 48
+        os.environ.pop("BX_EXIT_LIVE", None)
+        os.environ.pop("BX_EXIT_MAX_USD", None)
+        globals()["_token_balance_raw"] = \
+            lambda owner, mint: _ex_bal[0]
+        globals()["_rpc"] = lambda m, p: (
+            {"value": {"decimals": 6}} if m == "getTokenSupply"
+            else None)
+        globals()["best_pair"] = lambda ca, chain=None: {
+            "chainId": "solana", "priceUsd": str(_ex_price[0]),
+            "liquidity": {"usd": 50000},
+            "baseToken": {"symbol": "TEST", "address": ca}}
+        def _fake_exit_sell(u, chat_id, side, ca, usd=None, pct=None,
+                            raw=None):
+            _ex_sells.append((side, ca, raw))
+            if not _ex_ok[0]:
+                return "🔴 LIVE — execution failed (mock). No fill claimed"
+            _ex_bal[0] -= int(raw or 0)
+            return "🔴 LIVE SELL confirmed. Signature: mock"
+        globals()["live_spot_execute_direct"] = _fake_exit_sell
+        globals()["live_configured"] = lambda: True  # crypto-independent
+        _ex_st, _ex_chat = {}, 99001
+        _ex_u = user(_ex_st, _ex_chat)
+        t, _ = handle(_ex_st, _ex_chat, "/exits")
+        check("exits demo view shows paper ladder",
+              "DEMO (paper)" in t and "50% @2x" in t)
+        _ex_u["mode"] = "live"
+        _ex_u["wallet"] = {"address": "WalletAddr1111111111111111111111111111"}
+        _ex_u["live_positions"] = {_ex_ca: {"usd": 10,
+                                            "price_buy": 0.001,
+                                            "liq_buy": 50000}}
+        t, _ = exits_cmd(_ex_u, _ex_chat, ["arm", _ex_ca])
+        check("exits arm refuses when BX_EXIT_LIVE unset (gated)",
+              "gated" in t and not _ex_u.get("exit_plans"))
+        os.environ["BX_EXIT_LIVE"] = "1"
+        check("exits gate configured + in gated status",
+              gated_configured("exits")
+              and "exits" in gated_status_text())
+        t, _ = exits_cmd(_ex_u, _ex_chat, ["arm", _ex_ca])
+        check("exits arm prepare: confirm button, entry from tracked buy",
+              "Arm exit ladder" in t and "tracked buy price" in t
+              and _ex_u.get("pending_input") == "confirm_exits"
+              and not _ex_u.get("exit_plans"))
+        t, _ = handle(_ex_st, _ex_chat, "yes arm it")
+        check("typing does not arm exit ladder",
+              "typing no longer confirms" in t
+              and not _ex_u.get("exit_plans"))
+        t, _ = handle_callback(_ex_st, _ex_chat, "confirm:exits")
+        _plan = (_ex_u.get("exit_plans") or {}).get(_ex_ca) or {}
+        check("exits confirm arms plan on original balance",
+              "ARMED" in t and _plan.get("orig_raw") == 1_000_000
+              and _plan.get("entry") == 0.001)
+        t, _ = handle_callback(_ex_st, _ex_chat, "confirm:exits")
+        check("stale exits confirm refuses safely",
+              "expired or was already used" in t)
+        t, _ = exits_cmd(_ex_u, _ex_chat, ["arm", _ex_ca])
+        check("double-arm same token refused", "already armed" in t)
+        _ex_price[0] = 0.0025  # 2.5x -> TP1 only
+        _msgs = check_exit_plans(_ex_u, _ex_chat)
+        check("TP1 rung sells exactly 50% of armed amount",
+              _ex_sells == [("sell", _ex_ca, 500_000)]
+              and _plan["rungs_done"] == [0]
+              and any("TP1" in m for m in _msgs))
+        _msgs = check_exit_plans(_ex_u, _ex_chat)
+        check("rung idempotent: second check does not re-sell",
+              len(_ex_sells) == 1 and not _msgs)
+        _ex_price[0] = 0.03  # 30x gap: TP2+TP3+TP4 in one check
+        _msgs = check_exit_plans(_ex_u, _ex_chat)
+        check("gap through rungs banks 95%, moonbag rides, plan closes",
+              [r for _, _, r in _ex_sells[1:]] == [200_000, 150_000,
+                                                   100_000]
+              and _ex_bal[0] == 50_000
+              and _ex_ca not in _ex_u["exit_plans"]
+              and any("moonbag" in m for m in _msgs))
+        # Stop-loss path
+        _ex_bal[0], _ex_price[0], _ex_sells = 800_000, 0.001, []
+        exits_cmd(_ex_u, _ex_chat, ["arm", _ex_ca])
+        handle_callback(_ex_st, _ex_chat, "confirm:exits")
+        _ex_price[0] = 0.0004  # 0.4x <= SL
+        _msgs = check_exit_plans(_ex_u, _ex_chat)
+        check("SL -50% sells whole remainder, plan+position cleared",
+              _ex_sells == [("sell", _ex_ca, 800_000)]
+              and _ex_ca not in _ex_u["exit_plans"]
+              and _ex_ca not in _ex_u["live_positions"]
+              and any("SL" in m for m in _msgs))
+        # Trailing stop path
+        _ex_bal[0], _ex_price[0], _ex_sells = 1_000_000, 0.001, []
+        _ex_u["live_positions"][_ex_ca] = {"usd": 10,
+                                           "price_buy": 0.001}
+        exits_cmd(_ex_u, _ex_chat, ["arm", _ex_ca, "trail", "25"])
+        handle_callback(_ex_st, _ex_chat, "confirm:exits")
+        _ex_price[0] = 0.003  # 3x: TP1 banks, peak set
+        check_exit_plans(_ex_u, _ex_chat)
+        _ex_price[0] = 0.0021  # 30% below peak -> trailing exit
+        _msgs = check_exit_plans(_ex_u, _ex_chat)
+        check("trailing stop sells remainder after run-up",
+              [r for _, _, r in _ex_sells] == [500_000, 500_000]
+              and _ex_ca not in _ex_u["exit_plans"]
+              and any("Trailing" in m for m in _msgs))
+        # Failure handling: no fake fill, backoff, disable after 3
+        _ex_bal[0], _ex_price[0], _ex_sells = 1_000_000, 0.001, []
+        _ex_u["live_positions"][_ex_ca] = {"usd": 10,
+                                           "price_buy": 0.001}
+        exits_cmd(_ex_u, _ex_chat, ["arm", _ex_ca])
+        handle_callback(_ex_st, _ex_chat, "confirm:exits")
+        _plan = _ex_u["exit_plans"][_ex_ca]
+        _ex_ok[0] = False
+        _ex_price[0] = 0.0025
+        _msgs = check_exit_plans(_ex_u, _ex_chat)
+        check("failed rung sell: honest, not marked done, backs off",
+              _plan["rungs_done"] == [] and _plan["fails"] == 1
+              and _plan["sold_raw"] == 0
+              and any("FAILED" in m for m in _msgs))
+        check_exit_plans(_ex_u, _ex_chat)
+        check("backoff: no immediate retry", len(_ex_sells) == 1)
+        for _ in range(2):
+            _plan["retry_after"] = 0
+            check_exit_plans(_ex_u, _ex_chat)
+        _plan["retry_after"] = 0
+        check_exit_plans(_ex_u, _ex_chat)
+        check("plan disabled after 3 failed sells, no more attempts",
+              _plan["fails"] == 3 and len(_ex_sells) == 3)
+        _ex_ok[0] = True
+        # Wallet mismatch pauses; pending user confirm blocks
+        _plan["fails"] = 0
+        _plan["wallet"] = "OtherWallet111111111111111111111111111"
+        check_exit_plans(_ex_u, _ex_chat)
+        check("plan paused on other wallet (no sell)",
+              len(_ex_sells) == 3)
+        _plan["wallet"] = _ex_u["wallet"]["address"]
+        _ex_u["pending_live_trade"] = {"side": "buy"}
+        check_exit_plans(_ex_u, _ex_chat)
+        check("pending user trade confirm blocks automated sell",
+              len(_ex_sells) == 3)
+        _ex_u.pop("pending_live_trade", None)
+        # Kill switch + auto-arm
+        _ex_u["exit_auto"] = True
+        t, _ = exits_cmd(_ex_u, _ex_chat, ["off"])
+        check("kill switch disarms all + auto-arm instantly",
+              "Kill switch" in t and not _ex_u["exit_plans"]
+              and not _ex_u["exit_auto"])
+        t, _ = exits_cmd(_ex_u, _ex_chat, ["auto", "on"])
+        check("auto-arm needs confirm button",
+              "Arm auto-exit" in t and not _ex_u["exit_auto"])
+        t, _ = handle_callback(_ex_st, _ex_chat, "confirm:exits")
+        check("auto-arm confirmed on", _ex_u["exit_auto"] is True)
+        t, _ = exits_cmd(_ex_u, _ex_chat, ["auto", "off"])
+        check("auto-arm off", _ex_u["exit_auto"] is False)
+        # Cap refusal: 1 token (1e6 raw @6dp) at $500 > $100 cap
+        _ex_price[0] = 500.0
+        t, _ = exits_cmd(_ex_u, _ex_chat, ["arm", _ex_ca, "500"])
+        check("arm over BX_EXIT_MAX_USD cap refused",
+              "over the $100 exit-arm cap" in t
+              and not _ex_u["exit_plans"])
+        check("exits in command list + hub route",
+              any(c["command"] == "exits" for c in COMMANDS)
+              and "Exit ladder" in hub_route(_ex_st, _ex_chat,
+                                             _ex_u, "exits")[0])
+    finally:
+        for _k, _v in _ex_saved.items():
+            globals()[_k] = _v
+        for _k, _v in _ex_env.items():
             if _v is None:
                 os.environ.pop(_k, None)
             else:

@@ -58,7 +58,7 @@ Commands: `/start /chains /balance /addbalance /setbalance /setamount /buy <CA> 
 /positions /pnl /sell <CA> [pct] /journal /reset`. Auto-sell alerts (50% @ 2x,
 20% @ 5x, 15% @ 10x, 10% @ 25x, 5% moonbag, SL −50%) pushed to chat,
 checked every 15s, all chains.
-Selftest: `python3 telegram_bot.py --selftest` (366/366 with cryptography installed, 2026-12-25).
+Selftest: `python3 telegram_bot.py --selftest` (390/390 with cryptography installed, 2026-12-25).
 Go-live: BotFather `/newbot` → token via Secure Vault only,
 never chat → assistant writes `.env` (600) → `bash systemd/install.sh`
 (systemd service, run.sh fallback). Dry run: `--selftest`.
@@ -333,12 +333,47 @@ Selftest 349/349.
 - Audit notes: `AUDIT-2026-12-25.md`. Selftest 366/366 with
   cryptography installed.
 
+## Live exit engine 2026-12-25
+Demo positions always ran the auto-sell ladder; live Solana positions
+previously had no TP/SL exit (anti-rug full-exit only). `/exits` closes
+that gap:
+- `/exits` — demo: paper ladder state per position. Live: armed plans
+  (entry, current multiple, rung ✓/○, % banked, paused/disabled state),
+  tracked live buys without a ladder, gate + cap + auto-arm status.
+  Hub → ⚡ Trade → 🪜 Exit ladder too.
+- `/exits arm <CA> [entryPriceUsd] [trail <pct>]` — arm the standard
+  ladder on a live position: **50% @2x · 20% @5x · 15% @10x · 10% @25x
+  of the original on-chain balance captured at arm time, 5% moonbag
+  rides unmanaged, SL −50% sells the remainder**, optional trailing
+  stop (5–90% from peak after +20% run-up, sells remainder incl.
+  moonbag). Entry defaults to the tracked buy price, else current
+  price. Gates: live mode + `BX_EXIT_LIVE=1` + live execution +
+  generated wallet + ✅ Arm button (typing never arms). Position value
+  at arm must be ≤ `BX_EXIT_MAX_USD` (default $100, hard $1000).
+- `/exits auto on|off` — ✅-button-armed auto-ladder on every new live
+  buy at/under the cap (entry = buy price; over-cap buys skipped and
+  reported in the fill message).
+- `/exits off [CA]` — 🛑 kill switch, instant, no confirm needed to
+  stop; also turns auto-arm off. Disarm button in `/exits` too.
+- Safety: checked every 15s in the background loop; each rung sells an
+  exact raw amount via Jupiter quote + simulate + slippage cap; a rung
+  is marked done only after a broadcast/confirmed sell (idempotent —
+  no double-sell of a rung), sold accounting caps total at the armed
+  amount, failures report honestly with 120s backoff and disable the
+  plan after 3, plans bind to the arming wallet (switching wallets
+  pauses them), and automated sells never run while a user trade
+  confirmation is pending. Exit plans are not in `/backup` (automation
+  never restores silently). Health/`/gated` now include `exits:1`.
+Selftest: `python3 telegram_bot.py --selftest` (390/390, 2026-12-25,
+mocked RPC/Jupiter; no real funds moved).
+
 ## Command reference (improvement pack)
 `/fees` `/referral` · `/history [n]` `/tax [year]` `/export` ·
 `/bundler <CA>` `/rug <CA>` `/chart <CA>` · `/import [name]` ·
 `/wallet new|switch|list|export|import` · `/alertprice <CA> <price>`
 `/alerts [clear]` `/watch <CA>` · `/whale add|remove <addr>` ·
 `/sniper scan|live <usd> <maxDay>|off` · `/perps long|short|close` ·
+`/exits [arm <CA> [entry] [trail <pct>]|auto on|off|off [CA]]` ·
 `/priority low|auto|high` `/mevprotect on|off` `/slippage <1-50>` ·
 `/rpc` `/health` · `/language en|es|fr|pt|ha|yo|ig` ·
 `/cardtheme dark|light|neon|gold` · `/support` `/terms` `/privacy` ·
@@ -352,7 +387,7 @@ back it up offline), `BX_PERPS_LIVE`, `BX_HL_NETWORK=mainnet`,
 `BX_HL_MAINNET_CONFIRM`, caps `BX_HL_MAX_NOTIONAL_USD=100`,
 `BX_HL_MAX_LEV=5`, `BX_WITHDRAW_LIVE`, `BX_BRIDGE_LIVE`,
 `BX_LIMIT_LIVE`, `BX_DCA_LIVE`, `BX_COPY_LIVE`, `BX_SNIPER_LIVE`,
-`BX_ANTIRUG_LIVE`, `BX_RATE_PER_MIN=40`, `BX_BOT_USERNAME`.
+`BX_ANTIRUG_LIVE`, `BX_EXIT_LIVE` + `BX_EXIT_MAX_USD=100`, `BX_RATE_PER_MIN=40`, `BX_BOT_USERNAME`.
 Optional: `BX_SOLANA_RPC_URLS` (paid RPC, comma-separated),
 `BX_PLATFORM_FEE_BPS` + `BX_FEE_ACCOUNT` (fee collection, off by
 default), `BX_SUPPORT_CONTACT`, `BX_KEEPALIVE_URL`,

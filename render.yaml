@@ -82,6 +82,12 @@ services:
         value: "50"
       - key: BX_ANTIRUG_LIVE
         value: "1"
+      # Live exit engine (/exits): button-armed sell ladder + SL +
+      # optional trailing on live Solana positions. Arm cap $100.
+      - key: BX_EXIT_LIVE
+        value: "1"
+      - key: BX_EXIT_MAX_USD
+        value: "100"
       - key: BX_RATE_PER_MIN
         value: "40"
       - key: BX_BOT_USERNAME
