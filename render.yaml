@@ -105,11 +105,20 @@ services:
         value: "50"
       - key: BX_FEE_ACCOUNT
         sync: false
+      # Preferred: set BX_FEE_WALLET to the operator Solana wallet;
+      # bot derives its wSOL ATA (ExactIn fee mint = SOL both ways)
+      # and collects only once that account is initialized.
+      - key: BX_FEE_WALLET
+        sync: false
       - key: BX_SOLANA_RPC_URLS
         sync: false
       - key: BX_SUPPORT_CONTACT
         sync: false
       - key: BX_KEEPALIVE_URL
         sync: false
+      # Token launch execution (pump.fun via PumpPortal local tx,
+      # mint keypair local-only, simulate + button confirm):
       - key: BX_LAUNCH_LIVE
-        value: "0"
+        value: "1"
+      - key: BX_LAUNCH_MAX_SOL
+        value: "0.5"

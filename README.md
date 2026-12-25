@@ -23,6 +23,12 @@ chat menu button to the Mini App via `setChatMenuButton` on startup (no
 BotFather step needed; BotFather `/setmenubutton` can override). Env:
 `BX_MINIAPP_URL` overrides the app URL (default `PUBLIC_URL` + `/app`).
 
+Token launch: `/launch set name|symbol|description|uri`, `/launch check`,
+`/launch create [devBuySOL]` builds a pump.fun create tx via PumpPortal
+local API (mint keypair generated locally, only its public key sent),
+simulates, then ✅ Confirm launch signs with wallet+mint and broadcasts.
+Metadata URI must be pinned IPFS/https first.
+
 ## Web demo — how to use
 1. Set demo balance ($5 / $50 / $100 / $1,000 / custom).
 2. Paste a contract address (CA), search a name, or tap a trending token.
@@ -335,7 +341,7 @@ Selftest 349/349.
   Deposit mainnet USDC to the HL address in Wallets first.
 - Fees/referrals: `/fees` ledger + tiers; collection via Jupiter
   platform fee stays off until `BX_PLATFORM_FEE_BPS` +
-  `BX_FEE_ACCOUNT` are set server-side.
+  `BX_FEE_WALLET` (bot derives its wSOL ATA; wrap a little SOL once to initialize it) or explicit `BX_FEE_ACCOUNT` are set server-side.
 - Import wallet: `/import [name]` → one-time secure HTTPS page
   (never paste keys in chat). `/wallet import` too.
 - `/history` PnL windows · `/tax [year]` CSV · `/bundler <CA>` ·
@@ -408,15 +414,15 @@ back it up offline), `BX_PERPS_LIVE`, `BX_HL_NETWORK=mainnet`,
 `BX_LIMIT_LIVE`, `BX_DCA_LIVE`, `BX_COPY_LIVE`, `BX_SNIPER_LIVE`,
 `BX_ANTIRUG_LIVE`, `BX_EXIT_LIVE` + `BX_EXIT_MAX_USD=100`, `BX_RATE_PER_MIN=40`, `BX_BOT_USERNAME`.
 Optional: `BX_SOLANA_RPC_URLS` (paid RPC, comma-separated),
-`BX_PLATFORM_FEE_BPS` + `BX_FEE_ACCOUNT` (fee collection, off by
+`BX_PLATFORM_FEE_BPS` + `BX_FEE_WALLET` (bot derives its wSOL ATA; wrap a little SOL once to initialize it) or explicit `BX_FEE_ACCOUNT` (fee collection, off by
 default), `BX_SUPPORT_CONTACT`, `BX_KEEPALIVE_URL`,
-`BX_LAUNCH_LIVE=0` (launch execution gated off).
+`BX_LAUNCH_LIVE=1` + `BX_LAUNCH_MAX_SOL=0.5` (pump.fun launch execution, simulate + button confirm).
 
 ## Completion pass 2026-12-25
-- Fees: malformed `BX_FEE_ACCOUNT` disables collection instead of
+- Fees: malformed fee account disables collection instead of
   breaking quotes; health reports `fees:0|1`; referral share uses the
   referrer's real tier. Collection turns on only when the operator
-  sets `BX_PLATFORM_FEE_BPS` + `BX_FEE_ACCOUNT` in Render env.
+  sets `BX_FEE_WALLET` in Render env (bot derives its wSOL ATA; wrap a little SOL once to initialize it) or explicit `BX_FEE_ACCOUNT`.
 - `/launch check` preflight lists every launch blocker; execution
   still refuses without a verified venue route (no fake launches).
 - `/rename` gives the full BotFather rename sequence; username change
@@ -425,7 +431,7 @@ default), `BX_SUPPORT_CONTACT`, `BX_KEEPALIVE_URL`,
 
 ## Owner steps pass 2026-12-25
 - Fee rate preset in blueprint: `BX_PLATFORM_FEE_BPS=50` (0.5%).
-  Collection still off (`fees:0`) until `BX_FEE_ACCOUNT` (a real
+  Collection still off (`fees:0`) until `BX_FEE_WALLET` (bot derives its wSOL ATA; wrap a little SOL once to initialize it) or explicit `BX_FEE_ACCOUNT` (a real
   Jupiter fee token account) is set in the Render dashboard —
   creating one needs a funded wallet, so it was not invented.
 - Rename: display name/description verified via Bot API as

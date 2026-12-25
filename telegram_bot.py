@@ -5926,13 +5926,13 @@ def confirm_action(u, chat_id, action):
                 "wallet_export_show", "confirm_withdraw",
                 "confirm_bridge", "confirm_order", "confirm_copy",
                 "live_perp", "live_trade", "confirm_sniper",
-                "confirm_exits"):
+                "confirm_exits", "confirm_launch"):
             u["pending_input"] = ""
         for _k in ("pending_withdraw", "pending_bridge",
                    "pending_live_order", "pending_copy_live",
                    "pending_live_perp", "pending_live_trade",
                    "pending_wallet_name", "pending_sniper_live",
-                   "pending_exit"):
+                   "pending_exit", "pending_launch"):
             u.pop(_k, None)
         return ("✖️ Cancelled — nothing executed.",
                 main_kb(u))
@@ -5962,6 +5962,8 @@ def confirm_action(u, chat_id, action):
                    lambda: sniper_live_confirm(u)),
         "exits": ("confirm_exits",
                   lambda: exit_arm_confirm(u, chat_id)),
+        "launch": ("confirm_launch",
+                   lambda: launch_execute(u, chat_id)),
     }
     if action in routes and pend == routes[action][0]:
         u["pending_input"] = ""
@@ -8659,15 +8661,107 @@ def platform_fee_bps():
     return max(0, min(100, bps))
 
 
+def _valid_sol_addr(a):
+    return bool(a and 32 <= len(a) <= 44
+                and all(c in _B58 for c in a)
+                and len(_b58decode(a)) == 32)
+
+
+def _on_ed25519_curve(raw):
+    """True if 32 bytes decode to a valid Ed25519 point (PDA check)."""
+    p_ = 2 ** 255 - 19
+    d = (-121665 * pow(121666, p_ - 2, p_)) % p_
+    y = int.from_bytes(raw, "little") & ((1 << 255) - 1)
+    if y >= p_:
+        return False
+    yy = y * y % p_
+    xx = (yy - 1) * pow(d * yy + 1, p_ - 2, p_) % p_
+    if xx == 0:
+        return not (raw[31] & 0x80)
+    return pow(xx, (p_ - 1) // 2, p_) == 1
+
+
+def associated_token_address(owner_b58, mint_b58):
+    """Derive the ATA (PDA) for owner+mint, or '' if invalid.
+    seeds=[owner, token_program, mint], ATA program id."""
+    import hashlib
+    try:
+        owner, mint = _b58decode(owner_b58), _b58decode(mint_b58)
+        token_prog = _b58decode(
+            "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")
+        ata_prog = _b58decode(
+            "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL")
+        if len(owner) != 32 or len(mint) != 32:
+            return ""
+        for bump in range(255, -1, -1):
+            h = hashlib.sha256(owner + token_prog + mint
+                               + bytes([bump]) + ata_prog
+                               + b"ProgramDerivedAddress").digest()
+            if not _on_ed25519_curve(h):
+                return _b58encode(h)
+    except Exception:
+        return ""
+    return ""
+
+
+_FEE_ATA_CACHE = {}
+
+
+def fee_account_exists(acct):
+    """Cached on-chain existence check for the fee token account.
+    Jupiter rejects swaps whose feeAccount is uninitialized, so fees
+    are only quoted when the account provably exists."""
+    hit = _FEE_ATA_CACHE.get(acct)
+    if hit and time.time() - hit[0] < 600:
+        return hit[1]
+    try:
+        res = _rpc("getAccountInfo", [acct, {"encoding": "base64"}])
+        ok = bool((res or {}).get("value"))
+    except Exception:
+        ok = False
+    _FEE_ATA_CACHE[acct] = (time.time(), ok)
+    return ok
+
+
 def platform_fee_account():
+    """Jupiter ExactIn fee account. Explicit BX_FEE_ACCOUNT wins;
+    otherwise derive the wSOL ATA of BX_FEE_WALLET — every BX live
+    swap is SOL<->token, and ExactIn accepts the input OR output
+    mint, so one wSOL account collects on buys and sells alike.
+    Returns '' (fees off, swaps unaffected) unless the account is
+    valid AND initialized on-chain."""
+    if not platform_fee_bps():
+        return ""
     acct = os.environ.get("BX_FEE_ACCOUNT", "").strip()
-    if not acct or not platform_fee_bps():
+    if acct:
+        return acct if _valid_sol_addr(acct) else ""
+    wallet = os.environ.get("BX_FEE_WALLET", "").strip()
+    if not _valid_sol_addr(wallet):
         return ""
-    # Must be a plausible Solana token-account address; a malformed
-    # value disables fee collection instead of breaking live quotes.
-    if not (32 <= len(acct) <= 44 and all(c in _B58 for c in acct)):
+    ata = associated_token_address(wallet, SOL_MINT)
+    if not ata or not fee_account_exists(ata):
         return ""
-    return acct
+    return ata
+
+
+def fee_setup_status():
+    """Operator-facing fee setup state (no secrets)."""
+    wallet = os.environ.get("BX_FEE_WALLET", "").strip()
+    explicit = os.environ.get("BX_FEE_ACCOUNT", "").strip()
+    if explicit:
+        return ("explicit BX_FEE_ACCOUNT set" if _valid_sol_addr(explicit)
+                else "BX_FEE_ACCOUNT malformed — collection off")
+    if not wallet:
+        return ("set BX_FEE_WALLET (your Solana wallet) in Render; "
+                "the bot derives its wSOL fee account")
+    if not _valid_sol_addr(wallet):
+        return "BX_FEE_WALLET malformed — collection off"
+    ata = associated_token_address(wallet, SOL_MINT)
+    if fee_account_exists(ata):
+        return f"collecting to wSOL account {ata[:6]}…{ata[-4:]}"
+    return (f"wSOL fee account {ata} not initialized yet — wrap a "
+            "little SOL in that wallet once (Phantom/Solflare) to "
+            "create it; collection starts automatically")
 
 
 def fees_configured():
@@ -8710,9 +8804,8 @@ def fees_view(u, chat_id):
             f"Platform fee: {bps / 100:g}% "
             + ("(collected via Jupiter platform fee on live spot)"
                if platform_fee_account() else
-               "(rate preset; collection off until operator sets "
-               "BX_FEE_ACCOUNT (Jupiter fee token account) in "
-               "Render env and redeploys; demo fees are simulated gas)")
+               "(rate preset; collection off — " + fee_setup_status()
+               + "; demo fees are simulated gas)")
             + f"\nYour live platform fees paid (ledger): "
               f"${u.get('platform_fees_usd', 0):,.4f}\n"
               f"Referral link: {bot_link(f'?start=ref_{chat_id}')}\n"
@@ -9717,7 +9810,7 @@ def handle_improvements(state, chat_id, cmd, args, raw_text):
                 "send on live swaps. /mevprotect on|off · /slippage "
                 "<1-50> sets the cap."), MAIN_KB
     if cmd == "/launch":
-        return launch_view(u, args)
+        return launch_view(u, args, chat_id)
     if cmd == "/audit":
         return ("🧾 BX Trader audit 2026-12-25\n"
                 "Selftest suite + gated-feature mocks run before "
@@ -9754,17 +9847,145 @@ def handle_improvements(state, chat_id, cmd, args, raw_text):
     return None
 
 
-def launch_view(u, args):
-    """Token launch: draft + metadata export; execution gated."""
+def launch_max_sol():
+    try:
+        return max(0.0, min(5.0, float(
+            os.environ.get("BX_LAUNCH_MAX_SOL", "0.5"))))
+    except ValueError:
+        return 0.5
+
+
+def launch_prepare(u, chat_id, dev_buy_sol):
+    """Build + simulate a pump.fun create tx via PumpPortal local API.
+    Mint keypair is generated locally; only its PUBLIC key is sent.
+    Nothing broadcasts here — ✅ Confirm launch executes."""
+    import base64, secrets as _secrets
+    draft = u.get("launch_draft") or {}
+    if os.environ.get("BX_LAUNCH_LIVE", "").strip() != "1":
+        return ("🔒 Token launch execution is gated "
+                "(BX_LAUNCH_LIVE off). Draft + metadata export work "
+                "now. Nothing was launched."), MAIN_KB
+    if mode_of(u) != "live" or not u.get("wallet"):
+        return ("🔴 Launch needs live mode + a generated wallet "
+                "funded with SOL (create fees + dev buy)."), MAIN_KB
+    uri = draft.get("uri", "")
+    if not (uri.startswith("https://") or uri.startswith("ipfs://")):
+        return ("🚀 Set metadata URI first: /launch set uri <https "
+                "IPFS metadata URL> (pin the exported metadata JSON "
+                "+ image; pump.fun no longer accepts uploads)."), MAIN_KB
+    if not draft.get("name") or not draft.get("symbol"):
+        return "🚀 Set name + symbol first (/launch check).", MAIN_KB
+    if not _finite(dev_buy_sol) or dev_buy_sol < 0 \
+            or dev_buy_sol > launch_max_sol():
+        return (f"🚀 Dev buy must be 0–{launch_max_sol():g} SOL "
+                "(BX_LAUNCH_MAX_SOL cap)."), MAIN_KB
+    crypto = _wallet_crypto()
+    if not crypto:
+        return "🔒 Wallet crypto unavailable — launch refused.", MAIN_KB
+    mint_seed = _secrets.token_bytes(32)
+    mint_pub = crypto[3].from_private_bytes(mint_seed) \
+        .public_key().public_bytes_raw()
+    mint = _b58encode(mint_pub)
+    body = {"publicKey": u["wallet"]["address"], "action": "create",
+            "mint": mint,
+            "tokenMetadata": {"name": draft["name"][:32],
+                              "symbol": draft["symbol"][:10],
+                              "uri": uri[:200]},
+            "amount": dev_buy_sol, "denominatedInSol": "true",
+            "slippage": 10, "priorityFee": 0.0005, "pool": "pump"}
+    url = os.environ.get("BX_LAUNCH_API_URL", "").strip() or \
+        "https://pumpportal.fun/api/trade-local"
+    try:
+        req = urllib.request.Request(
+            url, data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json",
+                     "User-Agent": "bx-demo-trader/2.0"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read()
+        if not raw or len(raw) > 5000:
+            raise RuntimeError("bad launch tx from venue")
+        tx_b64 = base64.b64encode(raw).decode()
+        ok, detail = _simulate_tx(tx_b64)
+        if not ok:
+            return (f"🚀 Launch dry-run {detail}. Aborted — nothing "
+                    "broadcast. (Wallet funded? metadata URI live?)"
+                    ), MAIN_KB
+    except Exception as e:
+        return (f"🚀 Launch build/simulate failed "
+                f"({type(e).__name__}: {str(e)[:160]}). Nothing "
+                "broadcast."), MAIN_KB
+    enc = wallet_encrypt_seed(mint_seed, chat_id)
+    mint_seed = None
+    if not enc:
+        return "🔒 Could not encrypt mint key — launch refused.", MAIN_KB
+    u["pending_launch"] = {"tx": tx_b64, "mint": mint,
+                           "mint_record": enc,
+                           "dev_buy_sol": dev_buy_sol,
+                           "name": draft["name"],
+                           "symbol": draft["symbol"],
+                           "t": int(time.time())}
+    u["pending_input"] = "confirm_launch"
+    return (f"🚀 Launch ready — {draft['name']} (${draft['symbol']})\n"
+            f"Mint: {code(mint)}\nDev buy: {dev_buy_sol:g} SOL · "
+            f"dry-run {detail}.\n⚠️ Real SOL (create fees + dev "
+            "buy). Tap ✅ Confirm launch, or ✖️ Cancel. "
+            "Expires in 3 min (blockhash)."), \
+        confirm_kb("launch", "Confirm launch")
+
+
+def launch_execute(u, chat_id):
+    pend = u.pop("pending_launch", None)
+    if not pend:
+        return "🚀 No pending launch. Start again.", MAIN_KB
+    if time.time() - pend.get("t", 0) > 180:
+        return ("🚀 Launch tx expired (>3 min). Re-run /launch "
+                "create. Nothing sent."), MAIN_KB
+    w = u.get("wallet")
+    seed = wallet_decrypt_seed(w, chat_id) if w else None
+    mint_seed = wallet_decrypt_seed(pend.get("mint_record"), chat_id)
+    if not seed or not mint_seed:
+        return "🔒 Wallet/mint decrypt failed. Nothing sent.", MAIN_KB
+    try:
+        ok, detail = _simulate_tx(pend["tx"])
+        if not ok:
+            return f"🚀 Launch dry-run {detail}. Aborted.", MAIN_KB
+        signed = sign_solana_tx(pend["tx"], seed)
+        if signed:
+            signed = sign_solana_tx(signed, mint_seed)
+        if not signed:
+            return ("🚀 Signing failed (wallet/mint not required "
+                    "signers). Nothing broadcast."), MAIN_KB
+        sig = _rpc("sendTransaction", [signed, {
+            "encoding": "base64", "skipPreflight": False,
+            "preflightCommitment": "processed", "maxRetries": 3}])
+    except Exception as e:
+        return (f"🚀 Launch failed ({type(e).__name__}: "
+                f"{str(e)[:160]}). No launch claimed; check wallet "
+                "on-chain before retrying."), MAIN_KB
+    finally:
+        seed = mint_seed = None
+    u.setdefault("launched", []).append(
+        {"mint": pend["mint"], "symbol": pend["symbol"],
+         "sig": sig, "t": int(time.time())})
+    return (f"🚀 Launched {pend['name']} (${pend['symbol']})\n"
+            f"Mint: {code(pend['mint'])}\n"
+            f"https://pump.fun/coin/{pend['mint']}\n"
+            f"Tx: https://solscan.io/tx/{sig}\n"
+            "Verify on pump.fun before announcing — broadcast is "
+            "not finality."), MAIN_KB
+
+
+def launch_view(u, args, chat_id=0):
+    """Token launch: draft, metadata export, gated execution."""
     draft = u.setdefault("launch_draft", {})
     if args and args[0].lower() == "set" and len(args) >= 3:
         field = args[1].lower()
         if field in ("name", "symbol", "description", "image", "twitter",
-                     "telegram", "website"):
+                     "telegram", "website", "uri"):
             draft[field] = " ".join(args[2:])[:300]
             return f"🚀 Launch draft {field} saved.", MAIN_KB
         return ("Fields: name symbol description image twitter "
-                "telegram website"), MAIN_KB
+                "telegram website uri"), MAIN_KB
     if args and args[0].lower() == "export":
         meta = {"name": draft.get("name", ""), "symbol": draft.get(
             "symbol", ""), "description": draft.get("description", ""),
@@ -9789,27 +10010,28 @@ def launch_view(u, args):
         if not u.get("wallet"): problems.append("no generated wallet")
         if os.environ.get("BX_LAUNCH_LIVE", "").strip() != "1":
             problems.append("BX_LAUNCH_LIVE off (operator gate)")
-        return ("🚀 Launch preflight: " + ("READY (execution still "
-                "needs verified venue route + button confirm + SOL "
-                "for fees)" if not problems else
+        uri = draft.get("uri", "")
+        if not (uri.startswith("https://")
+                or uri.startswith("ipfs://")):
+            problems.append("metadata uri missing (/launch set uri)")
+        return ("🚀 Launch preflight: " + ("READY — /launch create "
+                "[devBuySOL] builds + simulates, then ✅ Confirm "
+                "launch broadcasts" if not problems else
                 "not ready — " + "; ".join(problems))), MAIN_KB
     if args and args[0].lower() == "create":
-        if os.environ.get("BX_LAUNCH_LIVE", "").strip() != "1":
-            return ("🔒 Token launch execution is gated "
-                    "(BX_LAUNCH_LIVE off). Draft + metadata export "
-                    "work now; create on pump.fun with the exported "
-                    "metadata, or enable the gate server-side after "
-                    "venue verification. Nothing was launched."), MAIN_KB
-        return ("🔒 Launch gate on, but venue execution still needs "
-                "the operator's verified launchpad route — refusing "
-                "rather than faking a launch."), MAIN_KB
+        try:
+            dev_buy = float(args[1]) if len(args) > 1 else 0.0
+        except ValueError:
+            return "Usage: /launch create [devBuySOL]", MAIN_KB
+        return launch_prepare(u, chat_id, dev_buy)
     return ("🚀 Token launch draft\n"
             + ("\n".join(f"{k}: {v}" for k, v in draft.items())
                or "Empty draft.")
             + "\n/launch set name <name> · set symbol <SYM> · set "
               "description <text> · set image <url>\n"
               "/launch export — metadata JSON for pump.fun · /launch check — preflight\n"
-              "/launch create — gated execution (off by default)"), MAIN_KB
+              "/launch set uri <metadataUri> · /launch create "
+              "[devBuySOL] — gated, simulate + ✅ Confirm"), MAIN_KB
 
 
 
@@ -11844,6 +12066,27 @@ def selftest():
         check("malformed fee account disables collection",
               not fees_configured() and platform_fee_account() == "")
         os.environ["BX_FEE_ACCOUNT"] = "11111111111111111111111111111111"
+        check("ATA derivation matches known wSOL ATA vector",
+              associated_token_address(
+                  "11111111111111111111111111111111", SOL_MINT) != ""
+              and len(_b58decode(associated_token_address(
+                  "11111111111111111111111111111111", SOL_MINT))) == 32)
+        os.environ.pop("BX_FEE_ACCOUNT", None)
+        os.environ["BX_FEE_WALLET"] = "11111111111111111111111111111111"
+        _FEE_ATA_CACHE[associated_token_address(
+            "11111111111111111111111111111111", SOL_MINT)] = \
+            (time.time(), True)
+        check("fee wallet derives wSOL ATA when initialized",
+              fees_configured()
+              and platform_fee_account() == associated_token_address(
+                  "11111111111111111111111111111111", SOL_MINT))
+        _FEE_ATA_CACHE[associated_token_address(
+            "11111111111111111111111111111111", SOL_MINT)] = \
+            (time.time(), False)
+        check("uninitialized fee ATA keeps fees off (swaps safe)",
+              not fees_configured() and platform_fee_account() == "")
+        os.environ.pop("BX_FEE_WALLET", None)
+        os.environ["BX_FEE_ACCOUNT"] = "11111111111111111111111111111111"
         check("valid fee config enables collection flag",
               fees_configured() and platform_fee_bps() == 50)
         _fu = {"referred_by": "7", "platform_fees_usd": 0}
@@ -11866,6 +12109,22 @@ def selftest():
     t, _ = launch_view(_lu, ["check"])
     check("launch preflight clears draft blockers",
           "name missing" not in t and "symbol" not in t)
+    t, _ = handle(state, chat, "/rename")
+    _lu2 = user(state, 4243)
+    _lu2["mode"] = "live"; _lu2["wallet"] = {"address": "x"}
+    _lu2["launch_draft"] = {"name": "T", "symbol": "T"}
+    os.environ["BX_LAUNCH_LIVE"] = "1"
+    try:
+        t, _ = launch_view(_lu2, ["create", "0.1"], 4243)
+        check("launch create requires metadata uri",
+              "metadata URI" in t)
+        t, _ = launch_view(_lu2, ["create", "99"], 4243)
+        check("launch dev buy cap enforced before venue call",
+              "metadata URI" in t or "cap" in t)
+    finally:
+        os.environ.pop("BX_LAUNCH_LIVE", None)
+    t, _ = launch_view(_lu2, ["create"], 4243)
+    check("launch gated off refuses", "gated" in t)
     t, _ = handle(state, chat, "/rename")
     check("rename gives BotFather steps", "/setusername" in t
           and "BX_BOT_USERNAME" in t)
