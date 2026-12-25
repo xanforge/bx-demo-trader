@@ -50,3 +50,25 @@ services:
         value: "5"
       - key: BX_SEED_EXPORT_TTL
         value: "60"
+      # All gated live features configured 2026-12-25 (owner direction).
+      # Each still needs live mode + generated wallet + typed confirm.
+      - key: BX_WITHDRAW_LIVE
+        value: "1"
+      - key: BX_WITHDRAW_MAX_USD
+        value: "100"
+      - key: BX_BRIDGE_LIVE
+        value: "1"
+      - key: BX_BRIDGE_MAX_USD
+        value: "100"
+      - key: BX_LIMIT_LIVE
+        value: "1"
+      - key: BX_DCA_LIVE
+        value: "1"
+      - key: BX_ORDER_MAX_USD
+        value: "100"
+      - key: BX_COPY_LIVE
+        value: "1"
+      - key: BX_COPY_MAX_USD
+        value: "50"
+      - key: BX_MAX_WALLETS
+        value: "5"

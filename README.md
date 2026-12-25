@@ -254,3 +254,36 @@ HL/EVM private key) only after warnings + typed `EXPORT SEED` then
 auto-deletes after `BX_SEED_EXPORT_TTL` seconds (default 60), on
 ⬅️ Back, or on the next message/tap. Deletion cannot undo copies.
 Selftest: `python3 telegram_bot.py --selftest` (322/322, 2026-12-25).
+
+## All gated features configured 2026-12-25
+Every gated feature is wired behind server env switches + caps +
+typed confirmations (live mode + generated active wallet required):
+- **Withdraw** `BX_WITHDRAW_LIVE=1`, cap `BX_WITHDRAW_MAX_USD` (100):
+  `/withdraw <solanaAddress> <amountSOL>` → balance/cap check →
+  typed `CONFIRM WITHDRAW` → signed SystemProgram transfer,
+  simulate → broadcast → confirm.
+- **Bridge** `BX_BRIDGE_LIVE=1`, cap `BX_BRIDGE_MAX_USD` (100):
+  deBridge DLN Solana→EVM (ethereum/arbitrum/base/bsc/polygon/
+  avalanche), `/bridge sol|usdc <amount> <chain> <evmRecipient>
+  [native|usdc]` → quote → typed `CONFIRM BRIDGE` → fresh quote,
+  simulate, sign, broadcast; `/bridge status <orderId>`.
+- **Multi-wallet** `BX_MAX_WALLETS` (5): `/wallet new <name>`
+  (typed `GENERATE WALLET`), `/wallet switch <name>`, `/wallet list`;
+  all live features use the active encrypted wallet. Existing single
+  wallet migrates to `main`.
+- **Live perps** `BX_PERPS_LIVE=1` Hyperliquid (testnet default;
+  mainnet needs extra env confirm), caps as above.
+- **Live limit/DCA** `BX_LIMIT_LIVE=1`/`BX_DCA_LIVE=1`, cap
+  `BX_ORDER_MAX_USD` (100/execution): same `/limit`/`/dca` commands
+  in live mode → typed `CONFIRM ORDER` authorizes trigger/schedule
+  execution (Jupiter quote+simulate+slippage cap each time, 7-day
+  expiry, `/orders`, `/cancel L<id>`, disable after 3 failures).
+- **Live copy** `BX_COPY_LIVE=1`, cap `BX_COPY_MAX_USD` (50/day):
+  `/copy live <solanaWallet> <usdPerBuy> [maxPerDay]` → typed
+  `CONFIRM COPY`; mirrors target wallet token buys (fixed $) and
+  sells (% of their position) detected via RPC token-balance deltas,
+  baseline signature set at arm (no historical mirroring),
+  `/copy off` kill switch.
+- `/gated` shows live configuration status + caps.
+Selftest: `python3 telegram_bot.py --selftest` (346/346, 2026-12-25,
+mocked RPC/Jupiter/deBridge/Hyperliquid; no real funds moved).

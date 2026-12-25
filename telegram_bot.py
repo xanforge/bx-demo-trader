@@ -321,8 +321,8 @@ DEMO_ONLY_CALLBACKS = {
     "m:profile", "m:positions", "m:balance", "m:leaderboard",
     "m:orders", "m:adjustbal", "m:setbal", "m:setexact",
     "m:presets", "m:journal", "m:risk", "m:pnl",
-    "hub:perps", "hub:limit", "hub:dca", "hub:copy", "hub:sniper",
-    "hub:portfolio", "hub:multiwallet", "hub:rewards", "hub:gas",
+    "hub:perps", "hub:sniper",
+    "hub:portfolio", "hub:rewards", "hub:gas",
 }
 DEMO_ONLY_PREFIXES = ("perp:", "perppick:", "perpsym:", "perplong:",
                       "perpshort:", "perpset:", "preset:", "baladd:",
@@ -373,13 +373,13 @@ HUB_SECTIONS = {
                           ("limit", "⏳ Limit"), ("dca", "🔁 DCA"),
                           ("copy", "🪞 Copy trade"),
                           ("sniper", "🎯 Sniper"),
-                          ("perps", "📈 Perps (demo)")]),
+                          ("perps", "📈 Perps")]),
     "portfolio": ("💼 Portfolio", [("portfolio", "💼 Portfolio"),
                                   ("positions", "📊 Positions"),
-                                  ("wallets", "👛 Wallets 🔒"),
+                                  ("wallets", "👛 Wallets"),
                                   ("multiwallet", "👛 Multi-wallet"),
-                                  ("withdraw", "💸 Withdraw 🔒"),
-                                  ("bridge", "🌉 Bridge 🔒")]),
+                                  ("withdraw", "💸 Withdraw"),
+                                  ("bridge", "🌉 Bridge")]),
     "discover": ("🔎 Discover", [("trending", "🔥 Trending"),
                                 ("newpairs", "🆕 New pairs"),
                                 ("watchlist", "👁️ Watchlist"),
@@ -414,8 +414,8 @@ SETTINGS_KB = kb([
 PERPS_KB = kb([
     [("🟢 Long", "perp:long"), ("🔴 Short", "perp:short")],
     [("📊 Positions", "perp:positions"), ("⏳ Orders", "perp:orders")],
-    [("👛 Wallets 🔒", "perp:wallets"), ("👁️ Watchlist", "perp:watchlist")],
-    [("🖥️ Terminal", "perp:terminal"), ("🌉 Bridge 🔒", "perp:bridge")],
+    [("👛 Wallets", "perp:wallets"), ("👁️ Watchlist", "perp:watchlist")],
+    [("🖥️ Terminal", "perp:terminal"), ("🌉 Bridge", "perp:bridge")],
     [("⚙️ Settings", "perp:settings"), ("🔎 Symbols", "perp:symbols")],
     [("🧭 Hub", "m:hub")],
     [("⬅️ Menu", "m:menu")],
@@ -3548,10 +3548,12 @@ WALLET_KB = kb([
 
 
 def wallets_view(u):
+    wallets_map(u)
     w = u.get("wallet")
     lines = [f"👛 Wallets · {mode_label(u)}"]
     if w:
-        lines.append(f"Wallet: {w['address']} [{w['chain']}]\n"
+        lines.append(f"Active wallet ({u.get('active_wallet', 'main')}): "
+                     f"{w['address']} [{w['chain']}]\n"
                      "Seed stored encrypted at rest (AES-256-GCM, "
                      "per-user salt). It is never shown in chat.")
         _hl_addr = hl_address(u)
@@ -3580,24 +3582,36 @@ def wallets_view(u):
     else:
         lines.append(f"Live execution is not configured yet: "
                      f"{live_setup_status()}.")
+    lines.append(gated_status_text())
+    lines.append("/wallet new <name> · /wallet switch <name> · "
+                 "/withdraw · /bridge · /copy live …")
     lines.append("Never send a private key or seed phrase in chat.")
     return "\n".join(lines), WALLET_KB
 
 
-def wallet_generate_start(u):
+def wallet_generate_start(u, name="main"):
+    name = (name or "main").strip().lower()[:24] or "main"
     if mode_of(u) != "live":
         return ("👛 Wallet generation is a live-mode action. Demo "
                 "never requires a wallet.\n/mode live + typed "
                 "CONFIRM LIVE first, then generate here."), WALLET_KB
-    if u.get("wallet"):
-        return wallets_view(u)
+    wallets = wallets_map(u)
+    if name in wallets:
+        return (f"👛 Wallet '{name}' already exists. "
+                f"/wallet switch {name} to use it, or "
+                "/wallet new <otherName>."), WALLET_KB
+    if len(wallets) >= max_wallets():
+        return (f"⛔ Wallet limit reached ({max_wallets()}). "
+                "Switch between existing wallets: /wallet list."
+                ), WALLET_KB
+    u["pending_wallet_name"] = name
     if not _wallet_master_key() or not _wallet_crypto():
         return ("⛔ Wallet generation refused: server encryption is "
                 "not configured (BX_WALLET_MASTER_KEY missing/invalid "
                 "or crypto library unavailable). Nothing was created."
                 ), WALLET_KB
     u["pending_input"] = "wallet_generate"
-    return ("🔐 Generate your wallet?\n"
+    return (f"🔐 Generate wallet '{name}'?\n"
             "A new seed will be generated server-side and stored only "
             "encrypted (AES-256-GCM, per-user salt, master key in "
             "server env). You will see only the public address — the "
@@ -3619,8 +3633,15 @@ def wallet_generate_confirm(u, chat_id):
     if not record:
         return ("⛔ Wallet generation refused: encryption not "
                 "configured. Nothing was created."), WALLET_KB
+    wallets = wallets_map(u)
+    name = (u.pop("pending_wallet_name", "main") or "main")
+    if name in wallets:
+        name = "main" if "main" not in wallets else \
+            f"wallet{len(wallets) + 1}"
+    wallets[name] = record
+    u["active_wallet"] = name
     u["wallet"] = record
-    return (f"🔐 Wallet generated · {mode_label(u)}\n"
+    return (f"🔐 Wallet '{name}' generated · {mode_label(u)}\n"
             f"Address: {record['address']} [{record['chain']}]\n"
             "Seed stored encrypted at rest; export is ephemeral "
             "with auto-delete.\n"
@@ -4619,6 +4640,783 @@ def hl_perps_cmd(u, args):
     return hl_perps_view(u)
 
 
+# ---------- All gated live features, configured ----------
+# Every formerly-gated feature is wired behind server env switches +
+# caps + typed confirmations. Nothing executes on a tap alone:
+#   withdraw  BX_WITHDRAW_LIVE=1  cap BX_WITHDRAW_MAX_USD (def 100)
+#   bridge    BX_BRIDGE_LIVE=1    cap BX_BRIDGE_MAX_USD   (def 100)
+#             deBridge DLN Solana -> EVM, quote/simulate/sign/send
+#   multiwallet BX_MAX_WALLETS (def 5) encrypted wallets, active switch
+#   perps     BX_PERPS_LIVE=1 Hyperliquid (testnet default, above)
+#   limit/dca BX_LIMIT_LIVE=1 / BX_DCA_LIVE=1 cap BX_ORDER_MAX_USD
+#             typed CONFIRM ORDER authorizes trigger execution
+#   copy      BX_COPY_LIVE=1 cap BX_COPY_MAX_USD/day, typed CONFIRM
+#             COPY, mirrors target wallet swaps detected on-chain
+# All also require live mode + live spot configured + generated wallet.
+# Venue/RPC failures abort with verbatim errors; no fake fills.
+
+USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+GATED_FEATURES = (
+    ("withdraw", "BX_WITHDRAW_LIVE"), ("bridge", "BX_BRIDGE_LIVE"),
+    ("perps", "BX_PERPS_LIVE"), ("limit", "BX_LIMIT_LIVE"),
+    ("dca", "BX_DCA_LIVE"), ("copy", "BX_COPY_LIVE"),
+)
+
+
+def _env_flag(name):
+    return os.environ.get(name, "").strip() == "1"
+
+
+def _env_cap(name, default, hard):
+    try:
+        v = float(os.environ.get(name, "") or default)
+    except ValueError:
+        v = default
+    return max(0.0, min(float(hard), v))
+
+
+def gated_configured(feature):
+    env = dict(GATED_FEATURES).get(feature)
+    return bool(env and _env_flag(env) and live_configured())
+
+
+def gated_missing(feature):
+    env = dict(GATED_FEATURES).get(feature, "")
+    missing = []
+    if env and not _env_flag(env):
+        missing.append(env + "=1")
+    missing += live_missing()
+    return missing
+
+
+def gated_status_text():
+    lines = ["🔐 Gated live features — configuration:"]
+    for feat, env in GATED_FEATURES:
+        on = gated_configured(feat)
+        extra = ""
+        if feat == "perps":
+            extra = f" Hyperliquid {hl_network()}"
+        lines.append(f"{'✅' if on else '⛔'} {feat}: "
+                     + (f"configured ({env}=1){extra}" if on else
+                        "missing " + ", ".join(gated_missing(feat))))
+    lines.append(f"✅ multiwallet: up to {max_wallets()} encrypted "
+                 "wallets (/wallet new <name>, /wallet switch <name>)")
+    lines.append("Caps: withdraw $"
+                 f"{_env_cap('BX_WITHDRAW_MAX_USD', 100, 1000):g} · "
+                 f"bridge ${_env_cap('BX_BRIDGE_MAX_USD', 100, 1000):g}"
+                 f" · order ${_env_cap('BX_ORDER_MAX_USD', 100, 1000):g}"
+                 f" · copy ${_env_cap('BX_COPY_MAX_USD', 50, 500):g}/day"
+                 f" · perps notional ${_env_cap("BX_HL_MAX_NOTIONAL_USD", 100, 1000):g}")
+    return "\n".join(lines)
+
+
+def _gated_refusal(u, feature, action=None):
+    return (f"🔒 {action or feature} — gated · {mode_label(u)}\n"
+            "Not configured: missing "
+            + ", ".join(gated_missing(feature))
+            + " in the server environment.\nNothing was executed "
+            "and no balance/fill was faked.\n" + gated_status_text()
+            ), HUB_KB
+
+
+def _b58decode(s):
+    n = 0
+    for ch in s.strip():
+        if ch not in _B58:
+            raise ValueError("bad base58")
+        n = n * 58 + _B58.index(ch)
+    raw = n.to_bytes((n.bit_length() + 7) // 8, "big") if n else b""
+    pad = len(s) - len(s.lstrip("1"))
+    return b"\x00" * pad + raw
+
+
+def _sol_balance_lamports(address):
+    res = _rpc("getBalance", [address, {"commitment": "confirmed"}])
+    return int((res or {}).get("value") or 0)
+
+
+def _confirm_sig(sig):
+    status = "broadcast, confirmation pending"
+    try:
+        for _ in range(6):
+            res = _rpc("getSignatureStatuses", [[sig], {
+                "searchTransactionHistory": True}])
+            val = ((res or {}).get("value") or [None])[0]
+            if val:
+                if val.get("err"):
+                    return f"FAILED on-chain: {str(val['err'])[:160]}"
+                if val.get("confirmationStatus") in ("confirmed",
+                                                     "finalized"):
+                    return val["confirmationStatus"]
+            time.sleep(2)
+    except Exception:
+        pass
+    return status
+
+
+def _send_signed(tx_b64, seed):
+    """Simulate signed tx, broadcast, confirm. Returns (sig, status)."""
+    ok, detail = _simulate_tx(tx_b64)
+    if not ok:
+        raise RuntimeError(f"dry-run {detail}")
+    sig = _rpc("sendTransaction", [tx_b64, {
+        "encoding": "base64", "skipPreflight": False,
+        "preflightCommitment": "processed", "maxRetries": 3}])
+    return sig, _confirm_sig(sig)
+
+
+# ----- Withdraw (Solana SOL from active generated wallet) -----
+
+def build_sol_transfer_tx(from_b58, to_b58, lamports, blockhash_b58):
+    """Legacy SystemProgram transfer, unsigned (placeholder sig)."""
+    import base64, struct
+    from_pk, to_pk = _b58decode(from_b58), _b58decode(to_b58)
+    bh = _b58decode(blockhash_b58)
+    if len(from_pk) != 32 or len(to_pk) != 32 or len(bh) != 32:
+        raise ValueError("bad address/blockhash length")
+    system = b"\x00" * 32
+    data = struct.pack("<I", 2) + struct.pack("<Q", int(lamports))
+    msg = (bytes([1, 0, 1]) + bytes([3]) + from_pk + to_pk + system
+           + bh + bytes([1]) + bytes([2, 2, 0, 1, len(data)]) + data)
+    raw = bytes([1]) + b"\x00" * 64 + msg
+    return base64.b64encode(raw).decode()
+
+
+def withdraw_view(u):
+    w = u.get("wallet")
+    lines = [f"💸 Withdraw · {mode_label(u)}",
+             gated_status_text()]
+    if mode_of(u) != "live":
+        lines.append("Demo cash is paper and cannot be withdrawn. "
+                     "/mode live + CONFIRM LIVE to use live withdraw.")
+    elif not gated_configured("withdraw"):
+        lines.append("Withdraw gated: missing "
+                     + ", ".join(gated_missing("withdraw")) + ".")
+    elif not w:
+        lines.append("No wallet yet — generate one in Wallets first.")
+    else:
+        try:
+            bal = _sol_balance_lamports(w["address"]) / 1e9
+            bal_txt = f"{bal:.6f} SOL"
+        except Exception:
+            bal_txt = "unavailable (RPC)"
+        lines.append(f"Active wallet {w['address']}\nBalance: {bal_txt}"
+                     f"\n/withdraw <solanaAddress> <amountSOL>\n"
+                     f"Cap ${_env_cap('BX_WITHDRAW_MAX_USD', 100, 1000):g}"
+                     " per withdrawal · typed CONFIRM WITHDRAW · "
+                     "0.001 SOL fee reserve kept.")
+    return "\n".join(lines), HUB_KB
+
+
+def withdraw_cmd(u, chat_id, args):
+    if not args:
+        return withdraw_view(u)
+    if mode_of(u) != "live":
+        return withdraw_view(u)
+    if not gated_configured("withdraw"):
+        return _gated_refusal(u, "withdraw", "Withdraw")
+    w = u.get("wallet")
+    if not w:
+        prompt = wallet_prompt(u)
+        return prompt or withdraw_view(u)
+    if len(args) < 2:
+        return "Usage: /withdraw <solanaAddress> <amountSOL>", HUB_KB
+    dest = args[0].strip()
+    try:
+        amount = parse_money(args[1])
+        if len(_b58decode(dest)) != 32:
+            raise ValueError
+    except Exception:
+        return ("Usage: /withdraw <solanaAddress> <amountSOL> — "
+                "destination must be a Solana address."), HUB_KB
+    if dest == w["address"]:
+        return "⛔ Destination is your own wallet. Nothing sent.", HUB_KB
+    if not _finite(amount) or amount <= 0:
+        return "Amount must be over 0 SOL.", HUB_KB
+    try:
+        price = sol_usd()
+        bal = _sol_balance_lamports(w["address"]) / 1e9
+    except Exception as e:
+        return (f"💸 Withdraw aborted: RPC/price failed "
+                f"({type(e).__name__}). Nothing sent."), HUB_KB
+    cap = _env_cap("BX_WITHDRAW_MAX_USD", 100, 1000)
+    if price and amount * price > cap:
+        return (f"⛔ Withdrawal ${amount * price:,.2f} exceeds cap "
+                f"${cap:g}. Nothing sent."), HUB_KB
+    if amount + 0.001 > bal:
+        return (f"⛔ Insufficient balance: {bal:.6f} SOL available, "
+                f"need {amount:.6f} + 0.001 fee reserve."), HUB_KB
+    u["pending_withdraw"] = {"dest": dest, "amount": amount,
+                             "t": int(time.time())}
+    u["pending_input"] = "confirm_withdraw"
+    return (f"💸 LIVE withdraw ready — {amount:.6f} SOL"
+            + (f" (~${amount * price:,.2f})" if price else "")
+            + f"\nFrom: {w['address']}\nTo: {dest}\n"
+            "⚠️ Real funds, irreversible. Check the destination "
+            "character by character.\nType exactly:\n"
+            "CONFIRM WITHDRAW\nAnything else cancels."), HUB_KB
+
+
+def withdraw_execute(u, chat_id):
+    pend = u.pop("pending_withdraw", None)
+    if not pend or time.time() - pend.get("t", 0) > 180:
+        return "💸 Withdraw expired/none pending. Nothing sent.", HUB_KB
+    if not gated_configured("withdraw"):
+        return _gated_refusal(u, "withdraw", "Withdraw")
+    w = u.get("wallet")
+    seed = wallet_decrypt_seed(w, chat_id) if w else None
+    if not seed:
+        return "💸 Wallet decrypt failed. Nothing sent.", HUB_KB
+    try:
+        bh = ((_rpc("getLatestBlockhash",
+                    [{"commitment": "confirmed"}]) or {})
+              .get("value") or {}).get("blockhash")
+        tx = build_sol_transfer_tx(w["address"], pend["dest"],
+                                   int(pend["amount"] * 1e9), bh)
+        signed = sign_solana_tx(tx, seed)
+        if not signed:
+            raise RuntimeError("signing failed")
+        sig, status = _send_signed(signed, seed)
+    except Exception as e:
+        return (f"💸 Withdraw failed ({type(e).__name__}: "
+                f"{str(e)[:160]}). No fill claimed; check on-chain "
+                "before retrying."), HUB_KB
+    finally:
+        seed = None
+    return (f"💸 Withdraw {status}: {pend['amount']:.6f} SOL → "
+            f"{pend['dest']}\nSignature: {sig}\n"
+            f"https://solscan.io/tx/{sig}"), HUB_KB
+
+
+# ----- Bridge (deBridge DLN, Solana -> EVM) -----
+
+BRIDGE_CHAINS = {
+    "ethereum": (1, "ETH", "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", 6),
+    "arbitrum": (42161, "ETH", "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", 6),
+    "base": (8453, "ETH", "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", 6),
+    "bsc": (56, "BNB", "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d", 18),
+    "polygon": (137, "POL", "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359", 6),
+    "avalanche": (43114, "AVAX", "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E", 6),
+}
+_ZERO_EVM = "0x0000000000000000000000000000000000000000"
+
+
+def _debridge_quote(u, src_asset, amount, chain, recipient, dst_asset):
+    """create-tx quote. Returns (data, dst_amount_raw, dst_decimals)."""
+    chain_id, native_sym, usdc_addr, usdc_dec = BRIDGE_CHAINS[chain]
+    if src_asset == "sol":
+        src_token, src_raw = "11111111111111111111111111111111", \
+            int(amount * 1e9)
+    else:
+        src_token, src_raw = USDC_MINT, int(amount * 1e6)
+    if dst_asset == "usdc":
+        dst_token, dst_dec = usdc_addr, usdc_dec
+    else:
+        dst_token, dst_dec = _ZERO_EVM, 18
+    q = urllib.parse.urlencode({
+        "srcChainId": 7565164, "srcChainTokenIn": src_token,
+        "srcChainTokenInAmount": src_raw, "dstChainId": chain_id,
+        "dstChainTokenOut": dst_token, "dstChainTokenOutAmount": "auto",
+        "dstChainTokenOutRecipient": recipient,
+        "srcChainOrderAuthorityAddress": u["wallet"]["address"],
+        "dstChainOrderAuthorityAddress": recipient,
+        "senderAddress": u["wallet"]["address"],
+        "prependOperatingExpenses": "true"})
+    d = http_json(f"https://dln.debridge.finance/v1.0/dln/order/"
+                  f"create-tx?{q}", timeout=30, attempts=2)
+    if d.get("errorCode") or d.get("errorMessage"):
+        raise RuntimeError(str(d.get("errorMessage")
+                               or d.get("errorCode"))[:200])
+    est = d.get("estimation") or {}
+    dst_amt = ((est.get("dstChainTokenOut") or {}).get("amount")
+               or (d.get("dstChainTokenOut") or {}).get("amount"))
+    if not (d.get("tx") or {}).get("data"):
+        raise RuntimeError("deBridge returned no transaction")
+    return d, dst_amt, dst_dec
+
+
+def _decode_bridge_tx(data):
+    """deBridge Solana tx.data -> base64 serialized tx."""
+    import base64
+    s = str(data).strip()
+    if s.startswith("0x"):
+        return base64.b64encode(bytes.fromhex(s[2:])).decode()
+    try:
+        raw = bytes.fromhex(s)
+        if len(raw) > 100:
+            return base64.b64encode(raw).decode()
+    except Exception:
+        pass
+    try:
+        raw = base64.b64decode(s, validate=True)
+        if len(raw) > 100:
+            return s
+    except Exception:
+        pass
+    raw = _b58decode(s)
+    return base64.b64encode(raw).decode()
+
+
+def bridge_view(u):
+    lines = [f"🌉 Bridge · {mode_label(u)}", gated_status_text(),
+             "Route: Solana → EVM via deBridge DLN (solver-filled).",
+             "/bridge <sol|usdc> <amount> <chain> <evmRecipient> "
+             "[native|usdc]",
+             "Chains: " + ", ".join(BRIDGE_CHAINS),
+             "Example: /bridge sol 0.1 arbitrum 0xYourAddress usdc",
+             "/bridge status <orderId> — track an order",
+             f"Cap ${_env_cap('BX_BRIDGE_MAX_USD', 100, 1000):g} · "
+             "quote + simulate + typed CONFIRM BRIDGE."]
+    if mode_of(u) != "live":
+        lines.append("Demo mode: bridge is live-only. /mode live first.")
+    elif not gated_configured("bridge"):
+        lines.append("Bridge gated: missing "
+                     + ", ".join(gated_missing("bridge")) + ".")
+    return "\n".join(lines), HUB_KB
+
+
+def bridge_cmd(u, chat_id, args):
+    if args and args[0].lower() == "status":
+        if len(args) < 2:
+            return "Usage: /bridge status <orderId>", HUB_KB
+        try:
+            d = http_json("https://dln.debridge.finance/v1.0/dln/"
+                          f"order/{args[1]}", timeout=30, attempts=2)
+            state_txt = d.get("state") or d.get("status") or str(d)[:300]
+            return f"🌉 Bridge order {args[1]}: {state_txt}", HUB_KB
+        except Exception as e:
+            return (f"🌉 Status check failed ({type(e).__name__}: "
+                    f"{str(e)[:140]})"), HUB_KB
+    if not args:
+        return bridge_view(u)
+    if mode_of(u) != "live":
+        return bridge_view(u)
+    if not gated_configured("bridge"):
+        return _gated_refusal(u, "bridge", "Bridge")
+    w = u.get("wallet")
+    if not w:
+        prompt = wallet_prompt(u)
+        return prompt or bridge_view(u)
+    if len(args) < 4:
+        return bridge_view(u)
+    src_asset = args[0].lower()
+    chain = args[2].lower()
+    recipient = args[3].strip()
+    dst_asset = args[4].lower() if len(args) > 4 else "native"
+    try:
+        amount = parse_money(args[1])
+    except ValueError:
+        return bridge_view(u)
+    if src_asset not in ("sol", "usdc") or chain not in BRIDGE_CHAINS \
+            or dst_asset not in ("native", "usdc") \
+            or not (recipient.startswith("0x") and len(recipient) == 42):
+        return bridge_view(u)
+    if not _finite(amount) or amount <= 0:
+        return "Amount must be over 0.", HUB_KB
+    usd = amount if src_asset == "usdc" else amount * (sol_usd() or 0)
+    cap = _env_cap("BX_BRIDGE_MAX_USD", 100, 1000)
+    if usd and usd > cap:
+        return (f"⛔ Bridge ~${usd:,.2f} exceeds cap ${cap:g}. "
+                "Nothing sent."), HUB_KB
+    try:
+        d, dst_amt, dst_dec = _debridge_quote(
+            u, src_asset, amount, chain, recipient, dst_asset)
+    except Exception as e:
+        return (f"🌉 Bridge quote failed ({type(e).__name__}: "
+                f"{str(e)[:180]}). Nothing sent."), HUB_KB
+    u["pending_bridge"] = {"src": src_asset, "amount": amount,
+                           "chain": chain, "recipient": recipient,
+                           "dst": dst_asset, "t": int(time.time())}
+    u["pending_input"] = "confirm_bridge"
+    dst_sym = "USDC" if dst_asset == "usdc" else BRIDGE_CHAINS[chain][1]
+    dst_txt = (f"{int(dst_amt) / 10 ** dst_dec:.6g} {dst_sym}"
+               if dst_amt else f"{dst_sym} (see order)")
+    return (f"🌉 LIVE bridge ready — {amount:g} {src_asset.upper()} "
+            f"Solana → ~{dst_txt} on {chain}\nRecipient: {recipient}\n"
+            f"Order: {d.get('orderId', '?')}\n"
+            "⚠️ Real funds, solver-filled, fees included in quote. "
+            "Fresh quote + simulate before broadcast.\n"
+            "Type exactly:\nCONFIRM BRIDGE\nAnything else cancels."
+            ), HUB_KB
+
+
+def bridge_execute(u, chat_id):
+    pend = u.pop("pending_bridge", None)
+    if not pend or time.time() - pend.get("t", 0) > 180:
+        return "🌉 Bridge expired/none pending. Nothing sent.", HUB_KB
+    if not gated_configured("bridge"):
+        return _gated_refusal(u, "bridge", "Bridge")
+    w = u.get("wallet")
+    seed = wallet_decrypt_seed(w, chat_id) if w else None
+    if not seed:
+        return "🌉 Wallet decrypt failed. Nothing sent.", HUB_KB
+    try:
+        d, _, _ = _debridge_quote(u, pend["src"], pend["amount"],
+                                  pend["chain"], pend["recipient"],
+                                  pend["dst"])
+        tx_b64 = _decode_bridge_tx(d["tx"]["data"])
+        signed = sign_solana_tx(tx_b64, seed)
+        if not signed:
+            raise RuntimeError("wallet is not a required signer")
+        sig, status = _send_signed(signed, seed)
+    except Exception as e:
+        return (f"🌉 Bridge failed ({type(e).__name__}: "
+                f"{str(e)[:180]}). No fill claimed; check on-chain "
+                "before retrying."), HUB_KB
+    finally:
+        seed = None
+    return (f"🌉 Bridge {status} — order {d.get('orderId', '?')}\n"
+            f"Signature: {sig}\nhttps://solscan.io/tx/{sig}\n"
+            f"Track: /bridge status {d.get('orderId', '')}"), HUB_KB
+
+
+# ----- Multi-wallet (encrypted, active switch) -----
+
+def max_wallets():
+    try:
+        return max(1, min(20, int(os.environ.get("BX_MAX_WALLETS", "5"))))
+    except ValueError:
+        return 5
+
+
+def wallets_map(u):
+    """Migrate single wallet -> named map; u['wallet'] stays = active."""
+    wallets = u.setdefault("wallets", {})
+    if u.get("wallet") and not wallets:
+        wallets["main"] = u["wallet"]
+    active = u.get("active_wallet") or "main"
+    if active not in wallets and wallets:
+        active = next(iter(wallets))
+    u["active_wallet"] = active
+    u["wallet"] = wallets.get(active)
+    return wallets
+
+
+def multiwallet_view(u):
+    wallets = wallets_map(u)
+    lines = [f"👛 Multi-wallet · {mode_label(u)}",
+             f"{len(wallets)}/{max_wallets()} encrypted wallets · "
+             f"active: {u.get('active_wallet', 'main')}"]
+    for name, rec in wallets.items():
+        mark = "▶️" if name == u.get("active_wallet") else "·"
+        lines.append(f"{mark} {name}: {rec['address']}")
+    if not wallets:
+        lines.append("None yet. Demo never requires a wallet; live "
+                     "generation is explicit + typed confirmation.")
+    lines.append("/wallet new <name> — generate another (live, typed "
+                 "GENERATE WALLET)\n/wallet switch <name> — make active"
+                 "\n/wallet list — this view · /wallet export — "
+                 "ephemeral seed export of active wallet\n"
+                 "All live features (spot/perps/withdraw/bridge/"
+                 "limit/DCA/copy) use the active wallet.")
+    return "\n".join(lines), WALLET_KB
+
+
+def wallet_switch(u, name):
+    wallets = wallets_map(u)
+    name = (name or "").strip().lower()
+    if name not in wallets:
+        return (f"👛 No wallet named '{name}'. "
+                f"Have: {', '.join(wallets) or 'none'}."), WALLET_KB
+    u["active_wallet"] = name
+    u["wallet"] = wallets[name]
+    return (f"👛 Active wallet: {name}\n{wallets[name]['address']}\n"
+            "Live features now use this wallet."), WALLET_KB
+
+
+# ----- Live limit / DCA orders -----
+
+def live_orders_text(u):
+    orders = u.get("live_orders") or []
+    lines = [f"⏳ Live orders · {mode_label(u)}", gated_status_text()]
+    if not orders:
+        lines.append("No live orders. /limit buy <CA> <usd> <target> · "
+                     "/dca <CA> <usd> <everyMinutes> <count> in live "
+                     "mode (typed CONFIRM ORDER authorizes trigger "
+                     "execution within caps).")
+    for o in orders:
+        if o["kind"] == "dca":
+            lines.append(f"#L{o['id']} LIVE DCA {o['ca'][:8]}… "
+                         f"${o['usd']:,.2f} every {o['every_min']:g}m · "
+                         f"{o['left']} left")
+        else:
+            lines.append(f"#L{o['id']} LIVE LIMIT {o['kind'].upper()} "
+                         f"{o['ca'][:8]}… "
+                         + (f"${o['usd']:,.2f} @ ≤${o['target']:.6g}"
+                            if o["kind"] == "buy" else
+                            f"{o['pct']:.0f}% @ ≥${o['target']:.6g}"))
+    lines.append("/cancel L<id> cancels a live order.")
+    return "\n".join(lines)
+
+
+def _live_order_prepare(u, order):
+    feature = "dca" if order["kind"] == "dca" else "limit"
+    if not gated_configured(feature):
+        return _gated_refusal(u, feature, f"Live {feature} order")
+    if not u.get("wallet"):
+        prompt = wallet_prompt(u)
+        return prompt or _gated_refusal(u, feature)
+    cap = _env_cap("BX_ORDER_MAX_USD", 100, 1000)
+    if order.get("usd") and order["usd"] > cap:
+        return (f"⛔ Order ${order['usd']:,.2f} exceeds cap ${cap:g} "
+                "per execution. Nothing placed."), HUB_KB
+    u["pending_live_order"] = order
+    u["pending_input"] = "confirm_order"
+    if order["kind"] == "dca":
+        desc = (f"DCA buy ${order['usd']:,.2f} of {order['ca'][:8]}… "
+                f"every {order['every_min']:g}m × {order['left']}")
+    elif order["kind"] == "buy":
+        desc = (f"Limit buy ${order['usd']:,.2f} of {order['ca'][:8]}… "
+                f"at ≤${order['target']:.6g}")
+    else:
+        desc = (f"Limit sell {order['pct']:.0f}% of {order['ca'][:8]}… "
+                f"at ≥${order['target']:.6g}")
+    return (f"⏳ LIVE order ready — {desc}\n"
+            "⚠️ Real funds. Confirming authorizes automatic execution "
+            "at trigger/schedule from the active wallet (Jupiter quote "
+            "+ simulate + slippage cap each time, 7-day expiry, "
+            "/cancel L<id> anytime).\nType exactly:\nCONFIRM ORDER\n"
+            "Anything else cancels."), HUB_KB
+
+
+def live_order_confirm(u):
+    order = u.pop("pending_live_order", None)
+    if not order:
+        return "⏳ No pending live order.", HUB_KB
+    order["id"] = u.get("next_live_order_id", 1)
+    u["next_live_order_id"] = order["id"] + 1
+    order["created"] = int(time.time())
+    order["expires"] = int(time.time()) + 7 * 86400
+    order["errors"] = 0
+    if order["kind"] == "dca":
+        order["next"] = time.time() + order["every_min"] * 60
+    u.setdefault("live_orders", []).append(order)
+    return (f"⏳ Live {order['kind']} order #L{order['id']} armed. "
+            "/orders lists · /cancel "
+            f"L{order['id']} cancels."), HUB_KB
+
+
+def live_spot_execute_direct(u, chat_id, side, ca, usd=None, pct=None):
+    """Authorized execution (limit/DCA/copy): prepare+execute, no
+    per-trade typed confirm — authorization was the order confirm."""
+    text, _ = live_trade_prepare(u, chat_id, side, ca, usd=usd, pct=pct)
+    if not u.get("pending_live_trade"):
+        return text
+    u["pending_input"] = ""
+    out, _ = live_trade_execute(u, chat_id)
+    return out
+
+
+def check_live_orders(u, chat_id):
+    """Trigger/schedule check. Returns notification texts."""
+    msgs = []
+    if mode_of(u) != "live":
+        return msgs
+    for o in list(u.get("live_orders") or []):
+        try:
+            if time.time() > o.get("expires", 0):
+                u["live_orders"].remove(o)
+                msgs.append(f"⏳ Live order #L{o['id']} expired (7d).")
+                continue
+            due = False
+            if o["kind"] == "dca":
+                due = time.time() >= o.get("next", 0) \
+                    and gated_configured("dca")
+            else:
+                if not gated_configured("limit"):
+                    continue
+                p = best_pair(o["ca"], chain="solana")
+                if not p:
+                    continue
+                price = float(p["priceUsd"])
+                due = price <= o["target"] if o["kind"] == "buy" \
+                    else price >= o["target"]
+            if not due:
+                continue
+            if o["kind"] == "sell":
+                out = live_spot_execute_direct(
+                    u, chat_id, "sell", o["ca"], pct=o["pct"])
+            else:
+                out = live_spot_execute_direct(
+                    u, chat_id, "buy", o["ca"], usd=o["usd"])
+            ok = "broadcast" in out or "confirmed" in out \
+                or "finalized" in out
+            msgs.append(f"⏳ Live {o['kind']} #L{o['id']} triggered:\n{out}")
+            if o["kind"] == "dca":
+                if ok:
+                    o["left"] -= 1
+                    o["errors"] = 0
+                else:
+                    o["errors"] = o.get("errors", 0) + 1
+                o["next"] = time.time() + o["every_min"] * 60
+                if o["left"] <= 0 or o["errors"] >= 3:
+                    u["live_orders"].remove(o)
+                    msgs.append(f"⏳ Live DCA #L{o['id']} "
+                                + ("complete." if o["left"] <= 0 else
+                                   "disabled after 3 failures."))
+            elif ok:
+                u["live_orders"].remove(o)
+            else:
+                o["errors"] = o.get("errors", 0) + 1
+                if o["errors"] >= 3:
+                    u["live_orders"].remove(o)
+                    msgs.append(f"⏳ Live limit #L{o['id']} disabled "
+                                "after 3 failed executions.")
+        except Exception:
+            continue
+    return msgs
+
+
+# ----- Live copy trading (mirror target wallet swaps) -----
+
+def copy_parse_tx(tx, target):
+    """Net token deltas for target in a parsed tx.
+    Returns [(mint, delta_raw, pre_raw)] excluding WSOL/USDC."""
+    meta = (tx or {}).get("meta") or {}
+    pre, post = {}, {}
+    for bal in meta.get("preTokenBalances") or []:
+        if bal.get("owner") == target:
+            pre[bal["mint"]] = int(bal["uiTokenAmount"]["amount"])
+    for bal in meta.get("postTokenBalances") or []:
+        if bal.get("owner") == target:
+            post[bal["mint"]] = int(bal["uiTokenAmount"]["amount"])
+    out = []
+    for mint in set(pre) | set(post):
+        if mint in (SOL_MINT, USDC_MINT):
+            continue
+        delta = post.get(mint, 0) - pre.get(mint, 0)
+        if delta:
+            out.append((mint, delta, pre.get(mint, 0)))
+    return out
+
+
+def copy_live_view(u):
+    c = u.get("copy_live") or {}
+    lines = [f"🪞 Copy trading · {mode_label(u)}", gated_status_text()]
+    if c.get("enabled"):
+        lines.append(f"▶️ Mirroring {c['target']}\n"
+                     f"${c['usd']:,.2f}/buy · cap "
+                     f"${c.get('max_day', 0):g}/day · spent today "
+                     f"${c.get('spent', 0):,.2f}\n/copy off stops "
+                     "immediately.")
+    else:
+        lines.append("Live copy off. /copy live <solanaWallet> <usdPer"
+                     "Buy> [maxUsdPerDay] — mirrors that wallet's "
+                     "token buys (fixed $) and sells (% of their "
+                     "position) from your active wallet. Typed "
+                     "CONFIRM COPY authorizes it; daily cap + "
+                     "/copy off kill switch.")
+    return "\n".join(lines), HUB_KB
+
+
+def copy_live_prepare(u, args):
+    if not gated_configured("copy"):
+        return _gated_refusal(u, "copy", "Live copy trading")
+    if not u.get("wallet"):
+        prompt = wallet_prompt(u)
+        return prompt or copy_live_view(u)
+    if len(args) < 3:
+        return copy_live_view(u)
+    target = args[1].strip()
+    try:
+        usd = parse_money(args[2])
+        max_day = parse_money(args[3]) if len(args) > 3 else \
+            _env_cap("BX_COPY_MAX_USD", 50, 500)
+        if len(_b58decode(target)) != 32:
+            raise ValueError
+    except Exception:
+        return copy_live_view(u)
+    cap = _env_cap("BX_COPY_MAX_USD", 50, 500)
+    if not _finite(usd) or usd <= 0 or usd > cap or max_day > cap \
+            or max_day < usd:
+        return (f"⛔ Copy size must be >$0 and within ${cap:g}/day "
+                "cap. Nothing armed."), HUB_KB
+    if target == u["wallet"]["address"]:
+        return "⛔ Cannot copy your own wallet.", HUB_KB
+    u["pending_copy_live"] = {"target": target, "usd": usd,
+                              "max_day": max_day}
+    u["pending_input"] = "confirm_copy"
+    return (f"🪞 LIVE copy ready — mirror {target}\n"
+            f"${usd:,.2f} per mirrored buy · ${max_day:g}/day cap · "
+            "sells mirror their % sold.\n⚠️ Real funds, automatic "
+            "execution (quote+simulate+slippage cap each trade). "
+            "Only trades after you confirm are mirrored. /copy off "
+            "stops anytime.\nType exactly:\nCONFIRM COPY\n"
+            "Anything else cancels."), HUB_KB
+
+
+def copy_live_confirm(u):
+    pend = u.pop("pending_copy_live", None)
+    if not pend:
+        return "🪞 No pending copy setup.", HUB_KB
+    last_sig = ""
+    try:
+        sigs = _rpc("getSignaturesForAddress",
+                    [pend["target"], {"limit": 1}]) or []
+        last_sig = sigs[0]["signature"] if sigs else ""
+    except Exception:
+        pass
+    u["copy_live"] = dict(pend, enabled=True, last_sig=last_sig,
+                          day=time.strftime("%Y-%m-%d"), spent=0.0,
+                          last_check=0)
+    return (f"🪞 Live copy ON — mirroring {pend['target']} "
+            f"(${pend['usd']:,.2f}/buy, ${pend['max_day']:g}/day). "
+            "/copy off stops."), HUB_KB
+
+
+def check_copy_live(u, chat_id):
+    msgs = []
+    c = u.get("copy_live") or {}
+    if mode_of(u) != "live" or not c.get("enabled") \
+            or not gated_configured("copy"):
+        return msgs
+    if time.time() - c.get("last_check", 0) < 60:
+        return msgs
+    c["last_check"] = int(time.time())
+    today = time.strftime("%Y-%m-%d")
+    if c.get("day") != today:
+        c["day"], c["spent"] = today, 0.0
+    try:
+        params = {"limit": 10}
+        if c.get("last_sig"):
+            params["until"] = c["last_sig"]
+        sigs = _rpc("getSignaturesForAddress",
+                    [c["target"], params]) or []
+    except Exception:
+        return msgs
+    for entry in reversed(sigs):  # oldest first
+        sig = entry.get("signature")
+        c["last_sig"] = sig
+        if entry.get("err"):
+            continue
+        try:
+            tx = _rpc("getTransaction", [sig, {
+                "encoding": "jsonParsed",
+                "maxSupportedTransactionVersion": 0}])
+            for mint, delta, pre in copy_parse_tx(tx, c["target"]):
+                if delta > 0:
+                    if c["spent"] + c["usd"] > c["max_day"]:
+                        msgs.append("🪞 Copy buy skipped: daily cap "
+                                    f"${c['max_day']:g} reached.")
+                        continue
+                    out = live_spot_execute_direct(
+                        u, chat_id, "buy", mint, usd=c["usd"])
+                    if "broadcast" in out or "confirmed" in out:
+                        c["spent"] += c["usd"]
+                    msgs.append(f"🪞 Copy buy {mint[:8]}… "
+                                f"${c['usd']:,.2f}:\n{out}")
+                else:
+                    pct = min(100.0, abs(delta) / pre * 100) if pre \
+                        else 100.0
+                    out = live_spot_execute_direct(
+                        u, chat_id, "sell", mint, pct=pct)
+                    msgs.append(f"🪞 Copy sell {mint[:8]}… "
+                                f"{pct:.0f}%:\n{out}")
+        except Exception:
+            continue
+    return msgs
+
+
 # ---------- Trojan-style hub menu ----------
 # Menu parity, honest scope: demo/paper features run for real on the
 # demo book; live-only/risky features (wallets, perps, withdraw, bridge,
@@ -4634,10 +5432,11 @@ def hub_view(u):
     for title, feats in HUB_SECTIONS.values():
         lines.append(title + ": " + " · ".join(
             label.split(" ", 1)[-1] for _, label in feats))
-    lines.append("🔒 = gated live-only (not configured, refuses safely). "
-                 "Everything else works in demo. Demo is the default; "
-                 "live needs /mode live + typed CONFIRM LIVE. Never "
-                 "send keys/seed phrases in chat.")
+    lines.append("Live features are env-gated + capped + typed-"
+                 "confirm: withdraw, bridge, multi-wallet, perps, "
+                 "limit, DCA, copy. Demo is the default; live needs "
+                 "/mode live + typed CONFIRM LIVE. Never send keys/"
+                 "seed phrases in chat.\n" + gated_status_text())
     return "\n".join(lines), HUB_KB
 
 
@@ -4670,27 +5469,31 @@ def hub_route(state, chat_id, u, feature):
                   "/risk concentration + TP/SL distance · /pnl cards · "
                   "/review closed-trade analytics"), RISK_KB
     if feature == "limit":
+        if mode_of(u) == "live":
+            return live_orders_text(u), HUB_KB
         return (f"⏳ Limit orders · {mode_label(u)}\n"
                 "/limit buy <CA> <usd> <targetPrice>\n"
                 "/limit sell <CA> <pct> <targetPrice>\n"
                 "/orders lists · /cancel <id> cancels. Checked every 15s; "
                 "fills are paper in demo mode.\n" + orders_text(u)), HUB_KB
     if feature == "dca":
+        if mode_of(u) == "live":
+            return live_orders_text(u), HUB_KB
         return (f"🔁 DCA · {mode_label(u)}\n"
                 "/dca <CA> <usd> <everyMinutes> <count> — scheduled paper "
                 "buys in demo mode. /orders lists · /cancel <id> cancels.\n"
                 + orders_text(u)), HUB_KB
     if feature == "copy":
         if mode_of(u) == "live":
-            return live_refusal(u, "copy trading")
+            return copy_live_view(u)
         return (f"🪞 Copy · {mode_label(u)}\n"
                 + (f"Copying settings from: {u.get('copy_target')}\n"
                    if u.get("copy_target") else "Not copying anyone.\n")
                 + "/copy <trader name or id> mirrors their demo-mode "
                   "settings + amount/trade (positions are NOT "
                   "auto-mirrored). /copy off stops. /leaderboard lists "
-                  "traders. Live copy trading is gated — no live "
-                  "backend is configured."), HUB_KB
+                  "traders. In live mode: /copy live <wallet> "
+                  "<usd> mirrors on-chain swaps (gated + capped)."), HUB_KB
     if feature == "watchlist":
         return watchlist_text(u), HUB_KB
     if feature == "rewards":
@@ -4719,17 +5522,9 @@ def hub_route(state, chat_id, u, feature):
                 "Paste a CA/link/ticker for the intel card · /scan "
                 "scanner · /positions · /risk · /review · /size 2"), HUB_KB
     if feature == "withdraw":
-        return gated_view(
-            u, "Withdraw",
-            "Demo cash is paper and cannot be withdrawn. Live "
-            "withdrawals are not configured (no live wallet/signer), "
-            "so no withdrawal can be sent or simulated as real.")
+        return withdraw_view(u)
     if feature == "bridge":
-        return gated_view(
-            u, "Bridge",
-            "No bridge backend is configured. Multi-chain support here "
-            "means demo prices/intel per chain — funds are never moved "
-            "between chains by this bot.")
+        return bridge_view(u)
     if feature == "settings":
         s = u["settings"]
         return (f"⚙️ Settings · {mode_label(u)}\n"
@@ -4793,16 +5588,7 @@ def hub_route(state, chat_id, u, feature):
                 "Live priority-fee/MEV protection needs a configured "
                 "signer (gated)."), section_kb("settings")
     if feature == "multiwallet":
-        accts = ["main"] + list((u.get("accounts") or {}).keys())
-        return (f"👛 Multi-wallet · {mode_label(u)}\n"
-                f"Demo accounts: {', '.join(accts)} "
-                f"(active: {u.get('active_acct', 'main')}).\n"
-                "/account new <name> · /account switch <name> · "
-                "/account list — separate demo books.\n"
-                "Live multi-wallet is gated: no real wallet is "
-                "connected, and keys/seeds are never accepted in chat; "
-                "live wallets only via secure external setup."
-                ), section_kb("portfolio")
+        return multiwallet_view(u)
     return hub_view(u)
 
 
@@ -4843,9 +5629,11 @@ HELP = ("✦ BX Trader — multi-chain trading bot.\n"
         "/mode — demo/live switch (demo default; live needs typed "
         "CONFIRM LIVE, then wallet generation prompt; never send "
         "keys/seed phrases in chat)\n"
-        "/hub — all-features menu: positions/portfolio/limit/DCA/copy/"
-        "watchlist/rewards/trending/wallets/perps/terminal/withdraw/"
-        "bridge/settings (live-only ones gated, demo default)\n"
+        "/hub — all-features menu (demo default)\n"
+        "Live gated+capped: /wallet new|switch|list|export · "
+        "/withdraw <addr> <SOL> · /bridge sol|usdc <amt> <chain> "
+        "<evmAddr> [usdc] · /perps (Hyperliquid) · live /limit /dca "
+        "(CONFIRM ORDER) · /copy live <wallet> <usd> · /gated status\n"
         "/reset — wipe demo\n\n"
         "Standard auto-sell ladder: 50% @ 2x · 20% @ 5x · 15% @ 10x · 10% @ 25x · 5% moonbag · SL −50%. "
         "Presets are optional.\n"
@@ -4931,6 +5719,27 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
                 return wallet_export_show(u, chat_id)
             return ("✖️ Cancelled — nothing generated or exported.",
                     WALLET_KB)
+    if u.get("pending_input") in ("confirm_withdraw", "confirm_bridge",
+                                  "confirm_order", "confirm_copy"):
+        _pend = u["pending_input"]
+        u["pending_input"] = ""
+        _want = {"confirm_withdraw": "CONFIRM WITHDRAW",
+                 "confirm_bridge": "CONFIRM BRIDGE",
+                 "confirm_order": "CONFIRM ORDER",
+                 "confirm_copy": "CONFIRM COPY"}[_pend]
+        if text.strip().upper() == _want:
+            if _pend == "confirm_withdraw":
+                return withdraw_execute(u, chat_id)
+            if _pend == "confirm_bridge":
+                return bridge_execute(u, chat_id)
+            if _pend == "confirm_order":
+                return live_order_confirm(u)
+            return copy_live_confirm(u)
+        for _k in ("pending_withdraw", "pending_bridge",
+                   "pending_live_order", "pending_copy_live"):
+            u.pop(_k, None)
+        if not text.strip().startswith("/"):
+            return ("✖️ Cancelled — nothing executed.", HUB_KB)
     if u.get("pending_input") == "live_perp":
         u["pending_input"] = ""
         if text.strip().upper() == "CONFIRM PERP":
@@ -4985,15 +5794,26 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
     if cmd in ("/hub", "/trojan"):
         return hub_view(u)
     if cmd == "/wallet":
-        if args and args[0].lower() == "generate":
-            return wallet_generate_start(u)
+        if args and args[0].lower() in ("generate", "new"):
+            return wallet_generate_start(
+                u, args[1] if len(args) > 1 else "main")
         if args and args[0].lower() == "export":
             return wallet_export_view(u)
+        if args and args[0].lower() in ("list", "multiwallet"):
+            return multiwallet_view(u)
+        if args and args[0].lower() == "switch":
+            return wallet_switch(u, args[1] if len(args) > 1 else "")
         return wallets_view(u)
+    if cmd == "/withdraw":
+        return withdraw_cmd(u, chat_id, args)
+    if cmd == "/bridge":
+        return bridge_cmd(u, chat_id, args)
+    if cmd == "/gated":
+        return gated_status_text(), HUB_KB
     if cmd == "/perps":
         return perps_cmd(u, args)
     if cmd in ("/portfolio", "/rewards", "/wallets", "/wallet",
-               "/terminal", "/withdraw", "/bridge", "/settings",
+               "/terminal", "/settings",
                "/security", "/tracker", "/gas", "/multiwallet"):
         return hub_route(state, chat_id, u,
                          {"wallet": "wallets"}.get(cmd[1:], cmd[1:]))
@@ -5152,7 +5972,21 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         return "Not on your watchlist.", MAIN_KB
     if cmd == "/limit":
         if mode_of(u) == "live":
-            return live_refusal(u, "limit order")
+            if len(args) < 4 or args[0].lower() not in ("buy", "sell"):
+                return live_orders_text(u), HUB_KB
+            try:
+                _size = parse_money(args[2].rstrip("%"))
+                _target = parse_money(args[3])
+            except ValueError:
+                return "Size and target price must be numbers.", HUB_KB
+            if not is_ca(args[1]) or args[1].startswith("0x"):
+                return ("🔴 LIVE limit: Solana CA only."), HUB_KB
+            _o = {"kind": args[0].lower(), "ca": args[1],
+                  "target": _target}
+            _o["usd" if _o["kind"] == "buy" else "pct"] = _size
+            if _o["kind"] == "sell" and not (0 < _size <= 100):
+                return "Sell percent must be 0-100.", HUB_KB
+            return _live_order_prepare(u, _o)
         # /limit buy <CA> <usd> <target> | /limit sell <CA> <pct> <target>
         if len(args) < 4 or args[0].lower() not in ("buy", "sell"):
             return ("Usage:\n/limit buy <CA> <usd> <targetPrice>\n"
@@ -5180,7 +6014,21 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
                 + f" (now ${float(p['priceUsd']):.6g})"), MAIN_KB
     if cmd == "/dca":
         if mode_of(u) == "live":
-            return live_refusal(u, "DCA order")
+            if len(args) < 4:
+                return live_orders_text(u), HUB_KB
+            try:
+                _usd, _every, _count = parse_money(args[1]), \
+                    float(args[2]), int(args[3])
+            except ValueError:
+                return live_orders_text(u), HUB_KB
+            if not is_ca(args[0]) or args[0].startswith("0x") \
+                    or _usd <= 0 or _every < 1 \
+                    or not (1 <= _count <= 100):
+                return ("🔴 LIVE DCA: /dca <solanaCA> <usd> "
+                        "<everyMinutes> <count 1-100>"), HUB_KB
+            return _live_order_prepare(u, {
+                "kind": "dca", "ca": args[0], "usd": _usd,
+                "every_min": _every, "left": _count})
         if len(args) < 4:
             return "Usage: /dca <CA> <usd> <everyMinutes> <count>", MAIN_KB
         try:
@@ -5203,10 +6051,23 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
                 f"[{CHAINS[chain]['name']}] every {every:g}m × {count}. "
                 f"First buy in {every:g}m."), MAIN_KB
     if cmd == "/orders":
+        if mode_of(u) == "live":
+            return live_orders_text(u), HUB_KB
         return orders_text(u), MAIN_KB
     if cmd == "/cancel":
         if not args:
             return orders_text(u), MAIN_KB
+        if args[0].lower().startswith("l"):
+            try:
+                oid = int(args[0][1:])
+            except ValueError:
+                return "Usage: /cancel L<id>", HUB_KB
+            before = len(u.get("live_orders") or [])
+            u["live_orders"] = [o for o in u.get("live_orders") or []
+                                if o["id"] != oid]
+            return (f"⏳ Live order #L{oid} cancelled."
+                    if len(u["live_orders"]) < before
+                    else f"No live order #L{oid}."), HUB_KB
         try:
             oid = int(args[0])
         except ValueError:
@@ -5621,7 +6482,21 @@ def auto_sell_loop(state):
                             changed = True
                     except Exception:
                         pass
-                # Limit orders + DCA (paused in live mode, see above)
+                # Live limit/DCA triggers + copy mirroring (gated)
+                if _live:
+                    for _msg in check_live_orders(u, int(chat_id)):
+                        changed = True
+                        try:
+                            send(int(chat_id), _msg, main_kb(u))
+                        except Exception:
+                            pass
+                    for _msg in check_copy_live(u, int(chat_id)):
+                        changed = True
+                        try:
+                            send(int(chat_id), _msg, main_kb(u))
+                        except Exception:
+                            pass
+                # Demo limit orders + DCA (paused in live mode)
                 for o in ([] if _live else list(u["orders"])):
                     try:
                         if o["kind"] == "dca":
@@ -6238,10 +7113,18 @@ def handle_feature(state, chat_id, cmd, args, raw_text):
                      f"{wins}/{min(10,len(u['calls']))}")
         return "\n".join(lines), MAIN_KB
     if cmd == "/copy":
-        if mode_of(u) == "live" and args and args[0].lower() != "off":
-            return live_refusal(u, "copy trading")
+        if args and args[0].lower() == "live":
+            if mode_of(u) != "live":
+                return copy_live_view(u)
+            return copy_live_prepare(u, args)
+        if mode_of(u) == "live" and (not args
+                                     or args[0].lower() != "off"):
+            return copy_live_view(u)
         if not args or args[0].lower() == "off":
             u["copy_target"] = ""
+            if (u.get("copy_live") or {}).get("enabled"):
+                u["copy_live"]["enabled"] = False
+                return "🪞 Live copy OFF — mirroring stopped.", HUB_KB
             return "🪞 Copy demo off. /copy <chat_id or name> to mirror settings.", MAIN_KB
         target = None
         for cid in state:
@@ -6504,21 +7387,21 @@ COMMANDS = [
     {"command": "mode", "description": "Demo/live mode switch (demo default)"},
     {"command": "hub", "description": "All features menu (Trojan-style)"},
     {"command": "portfolio", "description": "Portfolio: equity, positions, orders"},
-    {"command": "copy", "description": "Copy trade settings: /copy <name>"},
+    {"command": "copy", "description": "Copy: /copy <name> demo, /copy live <wallet> <usd>"},
     {"command": "rewards", "description": "Rewards: quests XP + badges"},
-    {"command": "wallets", "description": "Wallets (live gated, secure setup)"},
-    {"command": "wallet", "description": "Wallet: generate/export (gated)"},
-    {"command": "perps", "description": "Demo perps long/short (live gated)"},
+    {"command": "wallets", "description": "Wallets: generate/switch/export"},
+    {"command": "wallet", "description": "Wallet: new/switch/list/export"},
+    {"command": "perps", "description": "Perps: demo + live Hyperliquid gated"},
     {"command": "terminal", "description": "Terminal dashboard"},
-    {"command": "withdraw", "description": "Withdraw (live gated)"},
-    {"command": "bridge", "description": "Bridge (gated, not configured)"},
+    {"command": "withdraw", "description": "Withdraw SOL (live, gated+capped)"},
+    {"command": "bridge", "description": "Bridge Solana to EVM (deBridge, gated)"},
     {"command": "settings", "description": "Settings: preset, ladder, mode"},
     {"command": "sniper", "description": "Sniper rules + scan (no auto-buy)"},
     {"command": "newpairs", "description": "Fresh pairs scanner"},
     {"command": "security", "description": "Anti-rug / security checks"},
     {"command": "tracker", "description": "Wallet tracker (public addresses)"},
     {"command": "gas", "description": "Gas / slippage / MEV settings"},
-    {"command": "multiwallet", "description": "Multi-wallet accounts"},
+    {"command": "multiwallet", "description": "Multi-wallet: encrypted wallets, active switch"},
     {"command": "reset", "description": "Reset demo book to $100"},
 ] + FEATURE_COMMANDS
 
@@ -6679,7 +7562,10 @@ def run_webhook(state):
         def do_GET(self):
             # Boolean only — never env values.
             body = ("BX Trader ok live_configured="
-                    + ("1" if live_configured() else "0")).encode()
+                    + ("1" if live_configured() else "0")
+                    + " gated=" + ",".join(
+                        f"{f}:{'1' if gated_configured(f) else '0'}"
+                        for f, _ in GATED_FEATURES)).encode()
             self._reply(200, body)
 
         def do_POST(self):
@@ -7561,11 +8447,13 @@ def selftest():
     t, k = handle(_st5, _chat5, f"/sell {SOL} 100")
     check("live sell refused when unconfigured", "refused" in t)
     t, k = handle(_st5, _chat5, f"/limit buy {SOL} 10 0.0005")
-    check("live limit order refused, none stored",
-          "refused" in t and not _u5["orders"])
+    check("live limit gated off-env, none stored",
+          "gated" in t and "BX_LIMIT_LIVE=1" in t
+          and not _u5["orders"] and not _u5.get("live_orders"))
     t, k = handle(_st5, _chat5, f"/dca {SOL} 5 60 3")
-    check("live DCA refused, none stored",
-          "refused" in t and not _u5["orders"])
+    check("live DCA gated off-env, none stored",
+          "gated" in t and "BX_DCA_LIVE=1" in t
+          and not _u5["orders"] and not _u5.get("live_orders"))
     t, k = handle(_st5, _chat5, "/balance")
     check("balance labelled LIVE in live mode", t.startswith("🔴 LIVE"))
     t, k = handle(_st5, _chat5, "/positions")
@@ -7619,8 +8507,8 @@ def selftest():
           and "never a private key" in _routes["tracker"]
           and "Gas / slippage / MEV" in _routes["gas"]
           and "Multi-wallet" in _routes["multiwallet"]
-          and "Demo accounts" in _routes["multiwallet"]
-          and "Live multi-wallet is gated" in _routes["multiwallet"]
+          and "encrypted wallets" in _routes["multiwallet"]
+          and "/wallet new" in _routes["multiwallet"]
           and "Risk Desk" in _routes["risk"]
           and "Trade review" in _routes["review"]
           and "preset" in _routes["presets"].lower())
@@ -7638,13 +8526,14 @@ def selftest():
           and "Settings" in _routes["settings"]
           and "Ladder" in _routes["settings"])
     _cash6, _pos6 = _u6["cash"], dict(_u6["positions"])
-    check("hub gated: withdraw/bridge refuse; wallets gated-gen; perps demo",
-          all("gated" in _routes[f] and "Nothing was executed" in _routes[f]
+    check("hub gated: withdraw/bridge configured-gated views; perps demo",
+          all("Gated live features" in _routes[f]
               for f in ("withdraw", "bridge"))
           and "No wallet generated" in _routes["wallets"]
           and "paper long/short" in _routes["perps"]
           and "never requires" in _routes["wallets"]
-          and "cannot be withdrawn" in _routes["withdraw"])
+          and "cannot be withdrawn" in _routes["withdraw"]
+          and "deBridge" in _routes["bridge"])
     check("gated routes change no cash/positions/orders",
           _u6["cash"] == _cash6 and _u6["positions"] == _pos6
           and not _u6["orders"])
@@ -7659,17 +8548,18 @@ def selftest():
         fetch_scan_feed = _saved_feed2
     for _cmd, _mark in (("/portfolio", "Portfolio"), ("/rewards", "Rewards"),
                         ("/wallets", "Wallets"), ("/perps", "paper long/short"),
-                        ("/terminal", "Terminal"), ("/withdraw", "gated"),
-                        ("/bridge", "gated"), ("/settings", "Settings"),
+                        ("/terminal", "Terminal"), ("/withdraw", "Withdraw"),
+                        ("/bridge", "Bridge"), ("/settings", "Settings"),
                         ("/security", "Anti-rug"), ("/tracker", "tracker"),
                         ("/gas", "MEV"), ("/multiwallet", "Multi-wallet")):
         t, k = handle(_st6, _chat6, _cmd)
         check(f"command {_cmd} routes", _mark in t)
     _u6["mode"] = "live"
     t, k = handle(_st6, _chat6, "/copy someone")
-    check("live copy trading gated/refused", "copy trading refused" in t)
+    check("live copy view gated status", "Copy trading" in t
+          and "BX_COPY_LIVE" in t)
     t, k = handle_callback(_st6, _chat6, "hub:copy")
-    check("hub copy in live mode refused", "refused" in t)
+    check("hub copy in live mode shows gated copy", "Copy" in t)
     _u6["mode"] = "demo"
     check("hub commands in menu + help",
           all(any(c["command"] == cmd for c in COMMANDS)
@@ -7765,7 +8655,7 @@ def selftest():
                         ("orders", "Perps orders"),
                         ("wallets", "Wallets"), ("watchlist", "Watchlist"),
                         ("terminal", "Perps terminal"),
-                        ("bridge", "gated"), ("settings", "Perps settings")):
+                        ("bridge", "Bridge"), ("settings", "Perps settings")):
         t, k = handle_callback(_st8, _chat8, f"perp:{_sub}")
         check(f"perp button {_sub} routes", _mark in t)
     t, k = handle(_st8, _chat8, f"/perps terminal {SOL}")
@@ -7963,7 +8853,7 @@ def selftest():
             _w = _u10.get("wallet") or {}
             _seed_back = wallet_decrypt_seed(_w, _chat10)
             check("wallet generated: address shown, seed never in reply/state",
-                  "Wallet generated" in t and _w.get("address") in t
+                  "generated" in t and _w.get("address") in t
                   and _seed_back is not None and len(_seed_back) == 32
                   and _seed_back.hex() not in t
                   and _seed_back.hex() not in json.dumps(_st10)
@@ -8088,7 +8978,7 @@ def selftest():
             t, k = handle(_st12, _chat12, "GENERATE WALLET")
             check("auto-prompted GENERATE WALLET creates wallet, "
                   "fund-next copy",
-                  "Wallet generated" in t and _u12.get("wallet")
+                  "generated" in t and _u12.get("wallet")
                   and "fund this address" in t
                   and "Do not fund" not in t)
             t, k = handle(_st12, _chat12, "/mode")
@@ -8240,6 +9130,194 @@ def selftest():
                 globals()["http_json"] = _saved_http_hl
     finally:
         for _k, _v in _saved_hl_env.items():
+            if _v is None:
+                os.environ.pop(_k, None)
+            else:
+                os.environ[_k] = _v
+
+    # --- All gated features configured (mocked venues/RPC) ---
+    _gated_env_keys = ("BX_LIVE_EXECUTION", "BX_WALLET_MASTER_KEY",
+                       "BX_WITHDRAW_LIVE", "BX_BRIDGE_LIVE",
+                       "BX_PERPS_LIVE", "BX_LIMIT_LIVE", "BX_DCA_LIVE",
+                       "BX_COPY_LIVE", "BX_MAX_WALLETS")
+    _saved_gated_env = {k: os.environ.get(k) for k in _gated_env_keys}
+    try:
+        for _k in _gated_env_keys:
+            os.environ.pop(_k, None)
+        check("gated features off without env, missing named",
+              not gated_configured("withdraw")
+              and "BX_WITHDRAW_LIVE=1" in gated_missing("withdraw")
+              and "BX_BRIDGE_LIVE=1" in gated_missing("bridge")
+              and "BX_COPY_LIVE=1" in gated_missing("copy"))
+        if _wallet_crypto():
+            import base64 as _b64g
+            for _k in _gated_env_keys:
+                os.environ[_k] = "1"
+            os.environ["BX_WALLET_MASTER_KEY"] = _b64g.b64encode(
+                _dummy_master).decode()
+            os.environ["BX_MAX_WALLETS"] = "5"
+            check("all gated configured with env switches",
+                  all(gated_configured(f) for f, _ in GATED_FEATURES)
+                  and "✅ withdraw" in gated_status_text()
+                  and "✅ bridge" in gated_status_text())
+            _st14, _chat14 = {}, 777
+            _u14 = user(_st14, _chat14)
+            _u14["_chat_id"] = _chat14
+            _u14["mode"] = "live"
+            _u14["wallet"] = wallet_encrypt_seed(
+                _dummy_seed, _chat14, master=_dummy_master)
+            _dest = _b58encode(bytes([9]) * 32)
+            _copy_mint = _b58encode(bytes([7]) * 32)
+            _rpc_calls = []
+            _saved_http_g = http_json
+            _bridge_tx = build_sol_transfer_tx(
+                _u14["wallet"]["address"], _dest, 1000,
+                _b58encode(bytes([3]) * 32))
+            def _fake_gated(url, payload=None, timeout=20, attempts=3):
+                _rpc_calls.append((url, payload))
+                if "dln.debridge" in url and "create-tx" in url:
+                    return {"orderId": "0xabc123",
+                            "estimation": {"dstChainTokenOut": {
+                                "amount": "14000000"}},
+                            "tx": {"data": _b64g.b64decode(
+                                _bridge_tx).hex()}}
+                if "dln.debridge" in url:
+                    return {"state": "Fulfilled"}
+                if "jup.ag" in url and "/quote" in url:
+                    return {"outAmount": "123456",
+                            "priceImpactPct": "0.1"}
+                if "jup.ag" in url and "/swap" in url:
+                    return {"swapTransaction": _bridge_tx}
+                method = (payload or {}).get("method")
+                if method == "getBalance":
+                    return {"result": {"value": 2_000_000_000}}
+                if method == "getLatestBlockhash":
+                    return {"result": {"value": {
+                        "blockhash": _b58encode(bytes([3]) * 32)}}}
+                if method == "simulateTransaction":
+                    return {"result": {"value": {"err": None,
+                                                 "unitsConsumed": 5000}}}
+                if method == "sendTransaction":
+                    return {"result": "FakeSig111"}
+                if method == "getSignatureStatuses":
+                    return {"result": {"value": [{
+                        "err": None, "confirmationStatus": "confirmed"}]}}
+                if method == "getTokenAccountsByOwner":
+                    return {"result": {"value": []}}
+                if method == "getSignaturesForAddress":
+                    return {"result": [{"signature": "CopySig1",
+                                        "err": None}]}
+                if method == "getTransaction":
+                    return {"result": {"meta": {
+                        "preTokenBalances": [],
+                        "postTokenBalances": [{
+                            "owner": _dest, "mint": _copy_mint,
+                            "uiTokenAmount": {"amount": "5000"}}]}}}
+                raise RuntimeError("unexpected " + str(url))
+            globals()["http_json"] = _fake_gated
+            try:
+                # multi-wallet: generate second, switch back
+                t, k = handle(_st14, _chat14, "/wallet new trading")
+                check("multiwallet new prompts typed generate",
+                      "GENERATE WALLET" in t
+                      and _u14.get("pending_wallet_name") == "trading")
+                t, k = handle(_st14, _chat14, "GENERATE WALLET")
+                check("multiwallet second wallet generated + active",
+                      "trading" in _u14["wallets"]
+                      and _u14["active_wallet"] == "trading"
+                      and _u14["wallet"]["address"]
+                      == _u14["wallets"]["trading"]["address"])
+                t, k = handle(_st14, _chat14, "/wallet switch main")
+                check("multiwallet switch back to main",
+                      _u14["active_wallet"] == "main"
+                      and "Active wallet: main" in t)
+                t, k = handle(_st14, _chat14, "/wallet list")
+                check("multiwallet list shows both",
+                      "main" in t and "trading" in t and "2/5" in t)
+                # withdraw: prepare, cancel, execute
+                t, k = handle(_st14, _chat14, f"/withdraw {_dest} 0.1")
+                check("withdraw prepare typed gate + cap",
+                      "CONFIRM WITHDRAW" in t
+                      and _u14.get("pending_withdraw"))
+                t, k = handle(_st14, _chat14, "yes")
+                check("withdraw cancelled without exact phrase",
+                      "Cancelled" in t
+                      and not any((pl or {}).get("method")
+                                  == "sendTransaction"
+                                  for _, pl in _rpc_calls))
+                handle(_st14, _chat14, f"/withdraw {_dest} 0.1")
+                t, k = handle(_st14, _chat14, "CONFIRM WITHDRAW")
+                check("withdraw executes signed transfer, confirmed",
+                      "Withdraw confirmed" in t
+                      and "FakeSig111" in t)
+                t, k = handle(_st14, _chat14, f"/withdraw {_dest} 5")
+                check("withdraw cap refuses", "exceeds cap" in t)
+                # bridge: quote, execute, status
+                _evm = "0x" + "11" * 20
+                t, k = handle(_st14, _chat14,
+                              f"/bridge sol 0.1 arbitrum {_evm} usdc")
+                check("bridge quote deBridge + typed gate",
+                      "CONFIRM BRIDGE" in t and "14 USDC" in t
+                      and _u14.get("pending_bridge"))
+                t, k = handle(_st14, _chat14, "CONFIRM BRIDGE")
+                check("bridge executes signed tx + order id",
+                      "Bridge confirmed" in t and "0xabc123" in t)
+                t, k = handle(_st14, _chat14,
+                              "/bridge status 0xabc123")
+                check("bridge status routes", "Fulfilled" in t)
+                # live limit + DCA: arm, trigger via check
+                t, k = handle(_st14, _chat14,
+                              f"/limit buy {SOL} 10 999999")
+                check("live limit prepare typed CONFIRM ORDER",
+                      "CONFIRM ORDER" in t)
+                t, k = handle(_st14, _chat14, "CONFIRM ORDER")
+                check("live limit armed #L1",
+                      "#L1" in t and len(_u14["live_orders"]) == 1)
+                t, k = handle(_st14, _chat14, f"/dca {SOL} 5 60 2")
+                handle(_st14, _chat14, "CONFIRM ORDER")
+                check("live DCA armed", len(_u14["live_orders"]) == 2)
+                _u14["live_orders"][1]["next"] = 0
+                _msgs = check_live_orders(_u14, _chat14)
+                check("live limit+DCA trigger execute via Jupiter",
+                      any("triggered" in m for m in _msgs)
+                      and len(_u14["live_orders"]) == 1
+                      and _u14["live_orders"][0]["left"] == 1)
+                t, k = handle(_st14, _chat14, "/cancel L2")
+                check("live order cancel", "cancelled" in t
+                      and not _u14["live_orders"])
+                # copy live: arm, mirror detected buy, off
+                t, k = handle(_st14, _chat14,
+                              f"/copy live {_dest} 10 50")
+                check("copy live prepare typed CONFIRM COPY",
+                      "CONFIRM COPY" in t)
+                t, k = handle(_st14, _chat14, "CONFIRM COPY")
+                check("copy live armed with baseline sig",
+                      _u14["copy_live"]["enabled"]
+                      and _u14["copy_live"]["last_sig"] == "CopySig1")
+                _u14["copy_live"]["last_sig"] = "OlderSig"
+                _msgs = check_copy_live(_u14, _chat14)
+                check("copy mirrors detected target buy",
+                      any("Copy buy" in m for m in _msgs)
+                      and _u14["copy_live"]["spent"] == 10)
+                t, k = handle(_st14, _chat14, "/copy off")
+                check("copy off kill switch",
+                      not _u14["copy_live"]["enabled"])
+                check("copy parser excludes WSOL/USDC, nets deltas",
+                      copy_parse_tx({"meta": {
+                          "preTokenBalances": [{
+                              "owner": _dest, "mint": _copy_mint,
+                              "uiTokenAmount": {"amount": "100"}}],
+                          "postTokenBalances": [{
+                              "owner": _dest, "mint": _copy_mint,
+                              "uiTokenAmount": {"amount": "40"}}]}},
+                          _dest) == [(_copy_mint, -60, 100)])
+                t, k = handle(_st14, _chat14, "/gated")
+                check("/gated status lists all configured",
+                      all(f"✅ {f}" in t for f, _ in GATED_FEATURES))
+            finally:
+                globals()["http_json"] = _saved_http_g
+    finally:
+        for _k, _v in _saved_gated_env.items():
             if _v is None:
                 os.environ.pop(_k, None)
             else:
