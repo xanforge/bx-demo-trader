@@ -222,7 +222,9 @@ def norm_ca(chain, ca):
 
 
 def chain_name(cid):
-    return CHAINS[cid]["name"]
+    # DexScreener indexes chains we don't list; never KeyError a view
+    # (that surfaced as a dead-end "Connection hiccup" on menu taps).
+    return (CHAINS.get(cid) or {}).get("name") or str(cid or "?").title()
 
 
 def is_chain_key(s):
@@ -2052,7 +2054,7 @@ def do_buy(u, ca, amt, chain=None):
         return "Amount must be a finite number above $0.", MAIN_KB
     if amt + fee > u["cash"]:
         return (f"Not enough demo cash: need ${amt + fee:,.2f} "
-                f"(incl. {CHAINS[chain]['name']} fee ${fee:,.2f}), "
+                f"(incl. {chain_name(chain)} fee ${fee:,.2f}), "
                 f"have ${u['cash']:,.2f}. /addbalance to top up demo."), ADJUST_KB
     price = float(p["priceUsd"])
     if not _finite(price) or price <= 0:
@@ -2084,11 +2086,11 @@ def do_buy(u, ca, amt, chain=None):
                          "chain": chain, "ca": ca, "usd": round(amt, 4),
                          "price": fill, "pnl": 0, "fee": round(fee, 4)})
     snapshot_equity(u)
-    log(u, f"BUY ${sym} [{CHAINS[chain]['name']}] ${amt:,.2f} @ ${fill:.6g}")
+    log(u, f"BUY ${sym} [{chain_name(chain)}] ${amt:,.2f} @ ${fill:.6g}")
     warn = ("\n⚠️ Fee eats >5% of this clip — mainnet gas vs small capital."
             if fee / amt > 0.05 else "")
     s = u["settings"]
-    return (f"🟢 DEMO (paper) — bought ${amt:,.2f} of ${sym} on {CHAINS[chain]['name']} "
+    return (f"🟢 DEMO (paper) — bought ${amt:,.2f} of ${sym} on {chain_name(chain)} "
             f"@ ${fill:.6g}\n"
             f"Fee ${fee:,.4f} ({fee / amt * 100:.2f}% of trade, "
             f"{CHAINS[chain]['fee_label']}) · "
@@ -2341,14 +2343,14 @@ def token_card(u, ca, chain=None):
     if tx1.get("sells", 0) > tx1.get("buys", 0) * 2 and tx1.get("sells", 0) > 20:
         flags.append("sell pressure >2x buys (1h)")
     if fee / max(u["amount"], 0.01) > 0.05:
-        flags.append(f"{CHAINS[chain]['name']} fee ${fee:,.2f} eats "
+        flags.append(f"{chain_name(chain)} fee ${fee:,.2f} eats "
                      f"{fee / u['amount'] * 100:.0f}% of a "
                      f"${u['amount']:,.0f} clip")
     intel = security_intel(chain, ca)
     flags.extend(intel.get("flags") or [])
     _rs, _rr = rug_score(p)
     lines = [f"✦ ${sym} — {name}",
-             f"⛓️ {CHAINS[chain]['name']} · {p.get('dexId', '?')} · "
+             f"⛓️ {chain_name(chain)} · {p.get('dexId', '?')} · "
              f"pair {sym}/{quote}" + (f" · age {age_line}" if age_line else ""),
              f"💵 Price ${price:.6g}"]
     cap = []
@@ -3050,7 +3052,7 @@ def risk_view(u):
         verdict = "🟢 Balanced for a demo book — keep clips sized."
     lines = [head, verdict,
              f"Largest ${rows[0][1]['sym']} {largest:.0f}% of equity · "
-             f"top chain {CHAINS[top_chain]['name']} "
+             f"top chain {chain_name(top_chain)} "
              f"{top_chain_val / eq * 100:.0f}%",
              f"If every position fell to SL from here: −${sl_loss:,.2f} "
              f"({sl_loss / eq * 100:.1f}% of equity) · next rungs bank "
@@ -3124,7 +3126,7 @@ def review_view(u):
         by_chain[h.get("chain", "?")] = by_chain.get(h.get("chain", "?"), 0.0) \
             + h["total_pnl"]
     chain_txt = " · ".join(
-        f"{CHAINS[c]['name']} ${v:+,.2f}"
+        f"{chain_name(c)} ${v:+,.2f}"
         for c, v in sorted(by_chain.items(), key=lambda kv: -kv[1])[:4])
     avg_sells = sum(h.get("sells", 1) for h in closed) / len(closed)
     fee_drag = (u["fees"] / (gross_win + gross_loss) * 100
@@ -3438,7 +3440,7 @@ def perps_cmd(u, args):
             f"\n⚠️ {lev:g}x leverage: ~{100 / lev:.0f}% adverse move "
             "liquidates." if lev >= 5 else "")
     return (f"🟢 DEMO (paper) — perp {action.upper()} "
-            f"${p['sym']} [{CHAINS[chain]['name']}] #{p['id']} · "
+            f"${p['sym']} [{chain_name(chain)}] #{p['id']} · "
             f"margin ${margin:,.2f} · {lev:g}x · notional "
             f"${notional:,.2f} · entry ${entry:.6g} "
             f"(DexScreener spot mark)\n"
@@ -6649,7 +6651,7 @@ def _handle_inner(state, chat_id, text, name=None, user_id=None, username=None):
             "sym": p["baseToken"]["symbol"], "chain": chain, "ca": ca,
             "price": float(p["priceUsd"])}
         return (f"👁️ Watching ${p['baseToken']['symbol']} "
-                f"[{CHAINS[chain]['name']}] @ ${float(p['priceUsd']):.6g} — "
+                f"[{chain_name(chain)}] @ ${float(p['priceUsd']):.6g} — "
                 f"alert at ±20%."), MAIN_KB
     if cmd == "/watchlist":
         return watchlist_text(u), MAIN_KB
@@ -6699,7 +6701,7 @@ def _handle_inner(state, chat_id, text, name=None, user_id=None, username=None):
         o["usd" if side == "buy" else "pct"] = size
         u["orders"].append(o)
         return (f"⏳ Limit {side} set #{o['id']}: ${o['sym']} "
-                f"[{CHAINS[chain]['name']}] "
+                f"[{chain_name(chain)}] "
                 + (f"${size:,.2f} @ ≤${target:.6g}" if side == "buy"
                    else f"{size:.0f}% @ ≥${target:.6g}")
                 + f" (now ${float(p['priceUsd']):.6g})"), MAIN_KB
@@ -6739,7 +6741,7 @@ def _handle_inner(state, chat_id, text, name=None, user_id=None, username=None):
              "next": time.time() + every * 60}
         u["orders"].append(o)
         return (f"⏳ DCA set #{o['id']}: ${usd:,.2f} of ${o['sym']} "
-                f"[{CHAINS[chain]['name']}] every {every:g}m × {count}. "
+                f"[{chain_name(chain)}] every {every:g}m × {count}. "
                 f"First buy in {every:g}m."), MAIN_KB
     if cmd == "/orders":
         if mode_of(u) == "live":
@@ -6821,7 +6823,7 @@ def do_sell_cmd(u, ref, pct):
         note += (f"\n🏁 Closed — total PnL incl. "
                  f"{' + '.join(card['sell_tags'])} "
                  f"(this sell ${card.get('slice_pnl', 0):+,.2f}).")
-    return (f"🟢 DEMO (paper) — sold {pct:.0f}% of ${sym} [{CHAINS[chain]['name']}] — "
+    return (f"🟢 DEMO (paper) — sold {pct:.0f}% of ${sym} [{chain_name(chain)}] — "
             f"PnL ${pnl:+,.2f}\nCash ${u['cash']:,.2f}{note}"), MAIN_KB
 
 
@@ -7012,7 +7014,7 @@ def _handle_callback_inner(state, chat_id, data, user_id=None, username=None):
             "sym": p["baseToken"]["symbol"], "chain": chain, "ca": ca,
             "price": float(p["priceUsd"])}
         return (f"👁️ Watching ${p['baseToken']['symbol']} "
-                f"[{CHAINS[chain]['name']}] @ ${float(p['priceUsd']):.6g} "
+                f"[{chain_name(chain)}] @ ${float(p['priceUsd']):.6g} "
                 f"— alert at ±20%."), MAIN_KB
     if data.startswith("buy:"):
         _, amt, key = data.split(":", 2)
@@ -7725,7 +7727,7 @@ def analysis_text(p, title):
     liq = (p.get("liquidity") or {}).get("usd") or 0
     mcap = p.get("marketCap") or p.get("fdv") or 0
     rs, reasons = rug_score(p)
-    return (f"{title} ${sym} — {name} [{CHAINS[chain]['name']}]\n"
+    return (f"{title} ${sym} — {name} [{chain_name(chain)}]\n"
             f"Rug score {rs}/100 ({', '.join(reasons) or 'no major flags'})\n"
             f"Insider approx {insider_score(p)}/100 · "
             f"Lore {lore_score(p)}/100\n"
@@ -7808,7 +7810,7 @@ def heatmap_text(u):
         lines.append(f"${p['sym']} [{CHAINS[p['chain']]['name']}] "
                      f"{'█' * max(1, int(pct / 5))} {pct:.0f}% ${val:,.2f}")
     lines.append("By chain: " + " · ".join(
-        f"{CHAINS[c]['name']} {v/total*100:.0f}%"
+        f"{chain_name(c)} {v/total*100:.0f}%"
         for c, v in by_chain.items()))
     return "\n".join(lines)
 
@@ -8010,7 +8012,7 @@ def handle_feature(state, chat_id, cmd, args, raw_text):
                            "t": int(time.time())})
         log(u, f"CALL ${p['baseToken']['symbol']} @ ${float(p['priceUsd']):.6g}")
         return (f"📣 Call recorded: ${p['baseToken']['symbol']} "
-                f"[{CHAINS[chain]['name']}] @ ${float(p['priceUsd']):.6g}\n"
+                f"[{chain_name(chain)}] @ ${float(p['priceUsd']):.6g}\n"
                 f"/scorecard tracks it."), MAIN_KB
     if cmd == "/scorecard":
         if not u["calls"]:
@@ -8120,7 +8122,7 @@ def handle_feature(state, chat_id, cmd, args, raw_text):
                 rs, _ = rug_score(p)
                 if liq >= u["sniper"].get("minliq", 10000) and rs < 50:
                     hits.append(f"${p['baseToken']['symbol']} "
-                                f"[{CHAINS[chain]['name']}] liq ${liq:,.0f} "
+                                f"[{chain_name(chain)}] liq ${liq:,.0f} "
                                 f"rug {rs}/100\n  {ca}")
             return ("🎯 Sniper scan hits (liq≥$"
                     f"{u['sniper'].get('minliq',10000):,.0f}, rug<50):\n"
@@ -8344,8 +8346,12 @@ COMMANDS = [
 # switch, settings writes) are NEVER auto-retried: a blind retry
 # could double-execute.
 _VIEW_CALLBACK_PREFIXES = ("m:", "hub:", "hubsec:", "nav:", "scan:",
-                           "perppick:", "perpsym:")
-_VIEW_CALLBACKS = {"exits:view"}
+                           "perppick:", "perpsym:", "card:", "pick:",
+                           "pickref:", "size:")
+_VIEW_CALLBACKS = {"exits:view", "wallet:export", "perp:positions",
+                   "perp:orders", "perp:watchlist", "perp:terminal",
+                   "perp:settings", "perp:symbols", "perp:wallets",
+                   "perp:bridge"}
 # Read-only text commands (no args) get the same one-retry treatment.
 _VIEW_COMMANDS = {"/start", "/help", "/menu", "/hub", "/chains",
                   "/balance", "/positions", "/watchlist", "/orders",
@@ -8362,13 +8368,30 @@ def _callback_is_view(data):
         data.startswith(_VIEW_CALLBACK_PREFIXES)
 
 
+_LAST_UPDATE_ERROR = [None]  # (ts, kind, detail, err_type)
+
+
 def _log_update_error(kind, detail, e):
     """Full traceback in server logs (callback/command named, never
-    message bodies or secrets) so a hiccup is diagnosable after."""
+    message bodies or secrets) so a hiccup is diagnosable after.
+    Also kept in memory for /health: Render logs aren't reachable
+    from the operator seat, and a hiccup without the callback name
+    is undiagnosable (2026-12-25)."""
     import traceback
+    _LAST_UPDATE_ERROR[0] = (int(time.time()), kind,
+                             str(detail)[:60].replace(" ", "_"),
+                             type(e).__name__)
     slog("update_error", kind=kind, detail=str(detail)[:60],
          err=type(e).__name__)
     traceback.print_exception(type(e), e, e.__traceback__)
+
+
+def _last_error_health():
+    hit = _LAST_UPDATE_ERROR[0]
+    if not hit:
+        return "none"
+    ts, kind, detail, err = hit
+    return f"{kind}:{detail}:{err}@{max(0, int(time.time()) - ts)}s"
 
 
 def process_update(state, upd):
@@ -8421,22 +8444,33 @@ def _process_update_inner(state, upd):
                 _log_update_error("callback", _data, e)
                 text, keyboard = None, None
                 if _callback_is_view(_data):
-                    # Transient drop on a view tap: retry once before
-                    # bothering the user with a hiccup.
-                    time.sleep(1)
-                    try:
-                        text, keyboard = handle_callback(
-                            state, chat, _data,
-                            user_id=frm.get("id"),
-                            username=frm.get("username"))
-                    except Exception as e2:
-                        _log_update_error("callback_retry", _data, e2)
+                    # View tap: retry with backoff before bothering
+                    # the user. One retry wasn't enough when the
+                    # external feed stayed down >1s (2026-12-25).
+                    for _delay in (0.5, 1.5):
+                        time.sleep(_delay)
+                        try:
+                            text, keyboard = handle_callback(
+                                state, chat, _data,
+                                user_id=frm.get("id"),
+                                username=frm.get("username"))
+                            break
+                        except Exception as e2:
+                            _log_update_error("callback_retry",
+                                              _data, e2)
                 if text is None:
                     if str(_data).startswith("confirm:"):
                         text = ("\u26a0\ufe0f Connection hiccup during "
                                 "that confirmation \u2014 check "
                                 "Positions/Wallets before tapping "
                                 "again, so nothing runs twice.")
+                    elif _callback_is_view(_data):
+                        # Never a dead end: hand back the working
+                        # menu with an honest note.
+                        text = ("\u26a0\ufe0f That screen hit a snag "
+                                "(feed hiccup) \u2014 menu below "
+                                "works; tap the button again in a "
+                                "few seconds.\n\n" + HELP)
                     else:
                         text = ("\u26a0\ufe0f Connection hiccup \u2014 "
                                 "tap again in a few seconds.")
@@ -8505,18 +8539,21 @@ def _process_update_inner(state, upd):
             text, keyboard = None, None
             if _cmd in _VIEW_COMMANDS and \
                     len(text_in.strip().split()) == 1:
-                time.sleep(1)
-                try:
-                    text, keyboard = handle(
-                        state, chat, text_in,
-                        name=frm.get("first_name"),
-                        user_id=frm.get("id"),
-                        username=frm.get("username"))
-                except Exception as e2:
-                    _log_update_error("message_retry", _cmd, e2)
+                for _delay in (0.5, 1.5):
+                    time.sleep(_delay)
+                    try:
+                        text, keyboard = handle(
+                            state, chat, text_in,
+                            name=frm.get("first_name"),
+                            user_id=frm.get("id"),
+                            username=frm.get("username"))
+                        break
+                    except Exception as e2:
+                        _log_update_error("message_retry", _cmd, e2)
             if text is None:
-                text = ("\u26a0\ufe0f Connection hiccup \u2014 "
-                        "try again in a few seconds.")
+                text = ("\u26a0\ufe0f That screen hit a snag "
+                        "(feed hiccup) \u2014 menu below works; "
+                        "try again in a few seconds.\n\n" + HELP)
                 keyboard = main_kb(user(state, chat))
         save_state(state)
     if text and text.startswith("\x00SEED\x00"):
@@ -9228,6 +9265,7 @@ def run_webhook(state):
                     + f" p95_upd_ms={p95_ms('upd')}"
                     + f" breakers_open={breakers_open()}"
                     + f" dedup_dropped={_DEDUP_DROPPED[0]}"
+                    + f" last_err={_last_error_health()}"
                     ).encode()
             self._reply(200, body)
 
@@ -11301,7 +11339,7 @@ def selftest():
           and is_ca("bc1q" + "x" * 38)
           and not is_ca("hello"))
     check("unknown future chain generic name+fee",
-          CHAINS["somefuturechain"]["name"] == "Somefuturechain"
+          chain_name("somefuturechain") == "Somefuturechain"
           and fee_usd("somefuturechain") == 0.10)
     _multi = [("polygon", dict(fake_pair(EVM, "polygon"),
                                liquidity={"usd": 90000})),
@@ -13175,7 +13213,22 @@ def selftest():
               not _callback_is_view("confirm:buy")
               and not _callback_is_view("mode:live")
               and not _callback_is_view("wallet:generate")
-              and not _callback_is_view("sell:all"))
+              and not _callback_is_view("sell:all")
+              and not _callback_is_view("perp:long")
+              and not _callback_is_view("buy:5:@last"))
+        check("card/perp/wallet views retry-safe",
+              _callback_is_view("card:@last")
+              and _callback_is_view("pick:solana:abc")
+              and _callback_is_view("perp:positions")
+              and _callback_is_view("wallet:export"))
+        check("chain_name unknown chain safe",
+              chain_name("some-new-chain") == "Some-New-Chain"
+              and chain_name("solana") == CHAINS["solana"]["name"])
+        _log_update_error("callback", "m:positions",
+                          RuntimeError("probe"))
+        check("last error health recorded",
+              _last_error_health().startswith(
+                  "callback:m:positions:RuntimeError@"))
     finally:
         globals()["TOKEN"] = _saved_token
 
