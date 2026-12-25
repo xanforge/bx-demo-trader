@@ -456,3 +456,22 @@ default), `BX_SUPPORT_CONTACT`, `BX_KEEPALIVE_URL`,
   Copying the key itself from Render into offline storage remains
   the owner's step; the key is never shown in chat.
   Selftest 396/396 with cryptography installed.
+
+## Reliability/perf pack 2026-12-25 (X-post audit)
+- Fast: gzip compression + ETag/304 revalidation for the Mini App,
+  10s DexScreener pair cache, Discover feed batch fetch (one call
+  instead of per-token), payload caps with totals (positions/watchlist).
+- Looks: skeleton loaders, debounced feed filter, lazy token images
+  with fixed dimensions (no layout shift), transitions with
+  reduced-motion respect, double-tap-safe Mini App requests.
+- Secure: HSTS + Permissions-Policy + CSP frame-ancestors on every
+  reply (existing: initData HMAC, webhook secret, rate limiting,
+  admin RBAC, server-side keys only).
+- Scalable/reliable: Telegram update dedup (webhook retries never
+  re-execute), Mini App idempotency keys on mutating actions,
+  per-host circuit breaker on external APIs (Telegram exempt),
+  structured JSON logs, p95 latency + breaker/dedup counters on the
+  health endpoint. Full 32-item map: `AUDIT-2026-12-25-XPOSTS.md`.
+- Monetization lane (build/automation): platform fee preset 0.5%
+  (`BX_PLATFORM_FEE_BPS=50`) + referral tiers already wired;
+  collection stays off until `BX_FEE_WALLET` is set (owner step).

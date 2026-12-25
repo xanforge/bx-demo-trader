@@ -38,7 +38,14 @@ main{max-width:760px;margin:0 auto;padding:14px 14px 0;display:flex;flex-directi
 .pos{color:var(--grn)}.neg{color:var(--red)}.mut{color:var(--mut)}
 .row{display:flex;gap:8px;flex-wrap:wrap}
 button{border:1px solid var(--line);background:var(--card2);color:var(--txt);border-radius:10px;padding:9px 13px;font-size:14px;font-weight:700;cursor:pointer}
+button{transition:transform .12s ease,opacity .12s ease,background .15s ease}
 button:active{transform:scale(.97)}button:disabled{opacity:.45}
+.card{animation:fadein .25s ease}
+@keyframes fadein{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+.skeleton{border-radius:12px;background:linear-gradient(100deg,var(--card2) 40%,#23232b 50%,var(--card2) 60%);background-size:200% 100%;animation:shimmer 1.2s infinite;min-height:56px;margin:8px 0}
+@keyframes shimmer{from{background-position:180% 0}to{background-position:-20% 0}}
+#tokenBox{min-height:64px}#trending{min-height:120px}
+@media (prefers-reduced-motion:reduce){.card,.skeleton{animation:none}button{transition:none}}
 button.on{background:var(--acc);color:#000;border-color:var(--acc)}
 button.buy{background:var(--grn);color:#04150a;border:none;flex:1;padding:15px;font-size:17px;font-weight:900;border-radius:13px}
 button.buy.live{background:var(--red);color:#fff}
@@ -228,13 +235,26 @@ function confirmBox(msg){
     else res(window.confirm(msg));
   });
 }
-async function api(action, extra){
-  const r = await fetch("/api/app", {method:"POST", headers:{"Content-Type":"application/json"},
-    body: JSON.stringify(Object.assign({action, initData}, extra || {}))});
-  let d = {}; try { d = await r.json(); } catch(e){}
-  if (!r.ok || d.ok === false) throw new Error(d.error || d.message || ("HTTP " + r.status));
-  return d;
+const _inflight = {};
+function api(action, extra){
+  const payload = Object.assign({action, initData}, extra || {});
+  const mutating = ["buy","sell","confirm_trade","cancel_pending","mode","addbalance","watch","unwatch","alert","alert_remove","alert_clear","setamount"].includes(action);
+  if (mutating) payload.idem = action + "-" + Date.now() + "-" + Math.random().toString(36).slice(2, 10);
+  const key = action + JSON.stringify(extra || {});
+  if (_inflight[key]) return _inflight[key];  // double-tap: same promise, one request
+  _inflight[key] = (async () => {
+    try {
+      const r = await fetch("/api/app", {method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify(payload)});
+      let d = {}; try { d = await r.json(); } catch(e){}
+      if (!r.ok || d.ok === false) throw new Error(d.error || d.message || ("HTTP " + r.status));
+      return d;
+    } finally { delete _inflight[key]; }
+  })();
+  return _inflight[key];
 }
+function debounce(fn, ms){ let h; return (...a) => { clearTimeout(h); h = setTimeout(() => fn(...a), ms || 150); }; }
+function skeletonRows(n){ return Array.from({length:n||3}, () => '<div class="skeleton" aria-hidden="true"></div>').join(""); }
 function resultBox(text, kind){
   $("tradeResult").innerHTML = text ? `<div class="warn ${kind||"good"}">${esc(text)}</div>` : "";
 }
@@ -335,7 +355,7 @@ async function loadState(){
 function tokenHtml(t){
   const ch = t.price_change || {};
   return `<div class="tok" style="cursor:default">
-    ${t.image ? `<img src="${esc(t.image)}" onerror="this.style.display='none'">` : `<img alt="">`}
+    ${t.image ? `<img src="${esc(t.image)}" width="38" height="38" loading="lazy" decoding="async" alt="" onerror="this.style.display='none'">` : `<img alt="">`}
     <div><div class="nm">$${esc(t.symbol)} <span class="mut" style="font-weight:600">${esc(t.name)}</span></div>
     <div class="sm mono">${esc(t.ca.slice(0,6))}…${esc(t.ca.slice(-4))} · ${esc(t.chain_name)} · ${esc(t.dex || "")}</div></div>
     <div class="rt"><div class="pr mono">${fmtP(t.price)}</div><div class="chg ${cls(ch.h1||0)}">${pct(ch.h1||0)} 1h</div></div></div>
@@ -358,12 +378,12 @@ function tokenHtml(t){
     ${t.url ? `<div class="small" style="margin-top:8px"><a href="${esc(t.url)}" target="_blank" rel="noopener">DexScreener chart ↗</a></div>` : ""}`;
 }
 async function loadToken(query, chain){
-  $("tokenBox").innerHTML = '<div class="small" style="padding:12px 0">Loading live pair…</div>';
+  $("tokenBox").innerHTML = skeletonRows(2);
   const d = await api("token", {query, chain: chain || ""});
   if (d.results && d.results.length && !d.token) {
     $("tokenBox").innerHTML = d.results.map(t => `
       <div class="tok" data-load="${esc(t.ca)}" data-chain="${esc(t.chain)}">
-        ${t.image ? `<img src="${esc(t.image)}" onerror="this.style.display='none'">` : `<img alt="">`}
+        ${t.image ? `<img src="${esc(t.image)}" width="38" height="38" loading="lazy" decoding="async" alt="" onerror="this.style.display='none'">` : `<img alt="">`}
         <div><div class="nm">$${esc(t.symbol)} <span class="mut" style="font-weight:600">${esc(t.name)}</span></div>
         <div class="sm">${esc(t.chain_name)} · MC ${fmtBig(t.mcap||0)} · Liq ${fmtBig(t.liquidity||0)}</div></div>
         <div class="rt"><div class="pr mono">${fmtP(t.price)}</div><div class="chg ${cls((t.price_change||{}).h1||0)}">${pct((t.price_change||{}).h1||0)} 1h</div></div>
@@ -378,7 +398,7 @@ async function loadToken(query, chain){
   renderBuyBtn();
 }
 async function loadFeed(){
-  $("trending").innerHTML = '<div class="small">Loading live pairs…</div>';
+  $("trending").innerHTML = skeletonRows(4);
   try {
     const d = await api("trending", {feed});
     feedTokens = d.tokens || [];
@@ -396,7 +416,7 @@ function renderFeed(){
     else if (sk === "risk") list.sort((a,b)=>(a.risk_score??99)-(b.risk_score??99));
     $("trending").innerHTML = list.length ? list.map(t => `
       <div class="tok" data-load="${esc(t.ca)}" data-chain="${esc(t.chain)}">
-        ${t.image ? `<img src="${esc(t.image)}" onerror="this.style.display='none'">` : `<img alt="">`}
+        ${t.image ? `<img src="${esc(t.image)}" width="38" height="38" loading="lazy" decoding="async" alt="" onerror="this.style.display='none'">` : `<img alt="">`}
         <div><div class="nm">$${esc(t.symbol)}</div><div class="sm">${esc(t.chain_name)} · MC ${fmtBig(t.mcap||0)} · Liq ${fmtBig(t.liquidity||0)} · ${esc(t.risk_label||"")} ${t.risk_score??""}</div></div>
         <div class="rt"><div class="pr mono">${fmtP(t.price)}</div><div class="chg ${cls((t.price_change||{}).h1||0)}">${pct((t.price_change||{}).h1||0)} 1h</div></div>
       </div>`).join("") : '<div class="small">No pairs match.</div>';
@@ -458,7 +478,7 @@ $("alertBtn").onclick = () => guard(async () => {
   S = d.state; renderState(); toast(d.message); haptic();
 });
 $("posSort").onchange = () => renderState();
-$("feedFilter").addEventListener("input", renderFeed);
+$("feedFilter").addEventListener("input", debounce(renderFeed, 150));
 $("feedSort").onchange = renderFeed;
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && initData && !busy) loadState().catch(()=>{});

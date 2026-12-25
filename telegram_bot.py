@@ -244,6 +244,125 @@ def split_key(key):
     return chain, ca
 
 
+# ---------- Observability / resilience (2026-12-25 X-post pack) ----------
+# Structured JSON log lines (event + safe fields only: never tokens,
+# keys, chat text or user ids), latency ring buffers with p95, a
+# per-host circuit breaker for external APIs, Telegram update dedup
+# (webhook retries must not re-execute a trade) and Mini App
+# idempotency keys for mutating actions (double-tap / retry safe).
+import collections as _collections
+
+def slog(event, **fields):
+    try:
+        rec = {"ts": int(time.time()), "event": event}
+        rec.update({k: v for k, v in fields.items()
+                    if isinstance(v, (int, float, bool, str))
+                    and len(str(v)) <= 80})
+        print(json.dumps(rec, separators=(",", ":")), flush=True)
+    except Exception:
+        pass
+
+
+_LAT = {"ext": _collections.deque(maxlen=300),
+        "app": _collections.deque(maxlen=300),
+        "upd": _collections.deque(maxlen=300)}
+
+
+def _record_lat(kind, ms):
+    try:
+        _LAT[kind].append(float(ms))
+    except Exception:
+        pass
+
+
+def p95_ms(kind):
+    vals = sorted(_LAT.get(kind) or [])
+    if not vals:
+        return 0
+    return int(vals[min(len(vals) - 1, int(0.95 * len(vals)))])
+
+
+_BREAKER = {}  # host -> {"fails": int, "open_until": float}
+BREAKER_FAILS = 5
+BREAKER_COOLDOWN_S = 30
+_BREAKER_EXEMPT = {"api.telegram.org"}  # sends must always attempt
+
+
+def _breaker_host(url):
+    try:
+        return urllib.parse.urlparse(url).hostname or ""
+    except Exception:
+        return ""
+
+
+def _breaker_check(host):
+    """True if the breaker is open (fail fast) for this host."""
+    if not host or host in _BREAKER_EXEMPT:
+        return False
+    st = _BREAKER.get(host)
+    return bool(st and st.get("open_until", 0) > time.time())
+
+
+def _breaker_result(host, ok):
+    if not host or host in _BREAKER_EXEMPT:
+        return
+    st = _BREAKER.setdefault(host, {"fails": 0, "open_until": 0})
+    if ok:
+        st["fails"] = 0
+        st["open_until"] = 0
+        return
+    st["fails"] = st.get("fails", 0) + 1
+    if st["fails"] >= BREAKER_FAILS:
+        st["open_until"] = time.time() + BREAKER_COOLDOWN_S
+        st["fails"] = 0
+        slog("circuit_open", host=host, cooldown_s=BREAKER_COOLDOWN_S)
+
+
+def breakers_open():
+    now = time.time()
+    return sum(1 for st in _BREAKER.values()
+               if st.get("open_until", 0) > now)
+
+
+_SEEN_UPDATES = _collections.OrderedDict()
+_DEDUP_DROPPED = [0]
+
+
+def _update_is_duplicate(update_id):
+    """Bounded dedup of Telegram update_ids (webhook retry safety)."""
+    if not isinstance(update_id, int):
+        return False
+    if update_id in _SEEN_UPDATES:
+        _DEDUP_DROPPED[0] += 1
+        return True
+    _SEEN_UPDATES[update_id] = 1
+    while len(_SEEN_UPDATES) > 2000:
+        _SEEN_UPDATES.popitem(last=False)
+    return False
+
+
+_IDEM = _collections.OrderedDict()  # (user_id, key) -> (ts, status, result)
+IDEM_TTL_S = 600
+IDEM_MUTATING = {
+    "buy", "sell", "confirm_trade", "cancel_pending", "mode",
+    "addbalance", "watch", "unwatch", "alert", "alert_remove",
+    "alert_clear", "setamount",
+}
+
+
+def _idem_get(user_id, key):
+    hit = _IDEM.get((user_id, key))
+    if hit and time.time() - hit[0] < IDEM_TTL_S:
+        return hit[1], hit[2]
+    return None
+
+
+def _idem_put(user_id, key, status, result):
+    _IDEM[(user_id, key)] = (time.time(), status, result)
+    while len(_IDEM) > 500:
+        _IDEM.popitem(last=False)
+
+
 def _is_transient(e):
     """Connection drops worth retrying: remote-closed, reset/EOF, DNS/
     connect failures, timeouts, and HTTP 429/5xx. Other 4xx are real
@@ -262,13 +381,28 @@ def _urlopen_retry(req, timeout=20, attempts=3):
     Telegram 'Remote end closed connection without response'), which
     used to fail sells/profile outright. Request body is bytes, so the
     same Request can be resent."""
+    host = _breaker_host(getattr(req, "full_url", ""))
+    if _breaker_check(host):
+        raise urllib.error.URLError("circuit open for " + host)
     delay = 0.5
+    _t0 = time.time()
     for attempt in range(attempts):
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
-                return r.read()
+                body = r.read()
+            _breaker_result(host, True)
+            _record_lat("ext", (time.time() - _t0) * 1000)
+            return body
         except Exception as e:
             if attempt == attempts - 1 or not _is_transient(e):
+                # Only transient exhaustion trips the breaker; a 4xx
+                # is a real answer, not an outage signal.
+                if _is_transient(e):
+                    _breaker_result(host, False)
+                    slog("ext_call_failed", host=host,
+                         err=type(e).__name__,
+                         ms=int((time.time() - _t0) * 1000))
+                _record_lat("ext", (time.time() - _t0) * 1000)
                 raise
             time.sleep(delay)
             delay *= 3
@@ -1402,9 +1536,25 @@ def _addr_eq(a, b):
     return a.lower() == b.lower() and a[:2].lower() == "0x"
 
 
+_PAIR_CACHE = {}  # ca -> (ts, pairs); 10s hit / 5s miss, bounded
+PAIR_CACHE_TTL_S = 10
+
+
 def _fetch_pairs(ca):
     """All DexScreener pairs for a token CA on ANY chain. Falls back to
-    search so a pasted pair/pool address also resolves to its token."""
+    search so a pasted pair/pool address also resolves to its token.
+    Short TTL cache: position/feed loops refetch the same CAs."""
+    hit = _PAIR_CACHE.get(ca)
+    if hit and time.time() - hit[0] < (PAIR_CACHE_TTL_S if hit[1] else 5):
+        return hit[1]
+    pairs = _fetch_pairs_uncached(ca)
+    if len(_PAIR_CACHE) > 256:
+        _PAIR_CACHE.clear()
+    _PAIR_CACHE[ca] = (time.time(), pairs)
+    return pairs
+
+
+def _fetch_pairs_uncached(ca):
     q = urllib.parse.quote(ca, safe="")
     pairs = []
     try:
@@ -8188,7 +8338,20 @@ COMMANDS = [
 
 
 def process_update(state, upd):
-    """Handle one Telegram update (shared by polling + webhook modes)."""
+    """Handle one Telegram update (shared by polling + webhook modes).
+    Duplicate update_ids (webhook retries) are dropped, never
+    re-executed."""
+    if _update_is_duplicate(upd.get("update_id")):
+        slog("update_duplicate_dropped")
+        return
+    _t0 = time.time()
+    try:
+        _process_update_inner(state, upd)
+    finally:
+        _record_lat("upd", (time.time() - _t0) * 1000)
+
+
+def _process_update_inner(state, upd):
     cb = upd.get("callback_query")
     if cb:
         chat = (cb.get("message") or {}).get("chat", {}).get("id")
@@ -8519,10 +8682,12 @@ def app_state_payload(u):
         "unrealized": unreal, "realized": u["realized"],
         "fees": u["fees"], "amount": u["amount"],
         "ladder": ladder_text(u["settings"]),
-        "positions": positions,
+        "positions": positions[:50],
+        "positions_total": len(positions),
         "watchlist": [{"sym": w.get("sym", "?"), "chain": w.get("chain", ""),
                        "ca": w.get("ca", ""), "price": w.get("price", 0)}
-                      for w in u["watchlist"].values()],
+                      for w in list(u["watchlist"].values())[:50]],
+        "watchlist_total": len(u["watchlist"]),
         "orders": len(u.get("orders") or []),
         "risk": {"deployed_pct": round(deployed_pct, 1),
                  "cash_pct": round(u["cash"] / eq * 100, 1) if eq else 0,
@@ -8552,19 +8717,52 @@ def app_state_payload(u):
 _app_feed_cache = {}
 
 
+def _pairs_batch(items):
+    """items [(chainId, ca)] -> {ca: best pair on that chain} in ONE
+    DexScreener call (tokens endpoint takes comma-separated CAs).
+    Returns {} on any failure so callers fall back per-token."""
+    cas = [ca for _, ca in items if ca][:30]
+    if not cas:
+        return {}
+    try:
+        q = ",".join(urllib.parse.quote(c, safe="") for c in cas)
+        d = http_json(f"{DEX}/latest/dex/tokens/{q}")
+        pairs = d.get("pairs") or []
+    except Exception:
+        return {}
+    want = {ca: cid for cid, ca in items}
+    out = {}
+    for p in pairs:
+        if not p.get("priceUsd"):
+            continue
+        addr = (p.get("baseToken") or {}).get("address", "")
+        for ca, cid in want.items():
+            if p.get("chainId") == cid and _addr_eq(addr, ca):
+                liq = (p.get("liquidity") or {}).get("usd") or 0
+                cur = out.get(ca)
+                if not cur or liq > ((cur.get("liquidity") or {})
+                                     .get("usd") or 0):
+                    out[ca] = p
+    return out
+
+
 def app_feed_payload(feed):
     feed = feed if feed in ("trending", "new", "boosted") else "trending"
     hit = _app_feed_cache.get(feed)
     if hit and time.time() - hit[0] < 60:
         return hit[1]
     tokens = []
-    for cid, ca in fetch_scan_feed(feed)[:24]:
+    _items = fetch_scan_feed(feed)[:24]
+    _batch = _pairs_batch(_items)
+    for cid, ca in _items:
         if len(tokens) >= 10:
             break
-        try:
-            p = best_pair(ca, chain=cid)
-        except Exception:
-            p = None
+        p = _batch.get(ca)
+        if p is None:
+            try:
+                p = best_pair(ca, chain=cid)
+            except Exception:
+                p = None
         payload = _pair_payload(p)
         if payload and payload["liquidity"] >= 1000:
             tokens.append(payload)
@@ -8577,7 +8775,31 @@ def _app_text(text):
 
 
 def app_api(state, payload):
-    """Mini App JSON API. Returns (http_status, dict)."""
+    """Mini App JSON API. Returns (http_status, dict).
+    Mutating actions honour a client idempotency key: a retry or
+    double-tap with the same key replays the first result instead of
+    re-executing (e.g. a second demo buy)."""
+    _t0 = time.time()
+    try:
+        if isinstance(payload, dict):
+            action = str(payload.get("action") or "")
+            idem = str(payload.get("idem") or "")[:64]
+            if action in IDEM_MUTATING and idem:
+                tg_user = validate_init_data(payload.get("initData") or "")
+                if tg_user:
+                    hit = _idem_get(tg_user["id"], idem)
+                    if hit:
+                        return hit
+                    status, result = _app_api_inner(state, payload)
+                    if status < 500:
+                        _idem_put(tg_user["id"], idem, status, result)
+                    return status, result
+        return _app_api_inner(state, payload)
+    finally:
+        _record_lat("app", (time.time() - _t0) * 1000)
+
+
+def _app_api_inner(state, payload):
     if not isinstance(payload, dict):
         return 400, {"ok": False, "error": "bad request"}
     action = str(payload.get("action") or "")
@@ -8868,28 +9090,54 @@ def run_webhook(state):
     class Handler(BaseHTTPRequestHandler):
         def _reply(self, code, body=b"ok", ctype="text/plain",
                    extra=None):
+            extra = dict(extra or {})
+            # gzip for text/JSON bodies (Mini App HTML ~34KB -> ~9KB).
+            if (len(body) > 1024 and code == 200
+                    and "gzip" in (self.headers.get("Accept-Encoding")
+                                   or "")
+                    and ctype.split(";")[0] in (
+                        "text/html", "application/json", "text/plain")):
+                import gzip as _gzip
+                body = _gzip.compress(body, compresslevel=6)
+                extra["Content-Encoding"] = "gzip"
+                extra["Vary"] = "Accept-Encoding"
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
-            for _k, _v in (extra or {}).items():
+            self.send_header("Permissions-Policy",
+                             "camera=(), microphone=(), geolocation=()")
+            self.send_header("Strict-Transport-Security",
+                             "max-age=31536000; includeSubDomains")
+            for _k, _v in extra.items():
                 self.send_header(_k, _v)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            if body:
+                self.wfile.write(body)
 
         def do_GET(self):
             if self.path.split("?")[0] in ("/app", "/app/"):
+                _html = miniapp_html().encode()
+                import hashlib as _h2
+                _etag = '"' + _h2.sha256(_html).hexdigest()[:32] + '"'
+                _csp = ("default-src 'self' https://telegram.org; "
+                        "script-src 'self' 'unsafe-inline' "
+                        "https://telegram.org; "
+                        "style-src 'self' 'unsafe-inline'; "
+                        "img-src https: data:; connect-src 'self'; "
+                        "frame-ancestors 'self' https://web.telegram.org "
+                        "https://*.telegram.org; base-uri 'self'; "
+                        "form-action 'self'")
+                if self.headers.get("If-None-Match") == _etag:
+                    return self._reply(
+                        304, b"", "text/html; charset=utf-8",
+                        {"Cache-Control": "no-cache", "ETag": _etag,
+                         "Content-Security-Policy": _csp})
                 return self._reply(
-                    200, miniapp_html().encode(),
-                    "text/html; charset=utf-8",
-                    {"Cache-Control": "no-cache",
-                     "Content-Security-Policy":
-                     "default-src 'self' https://telegram.org; "
-                     "script-src 'self' 'unsafe-inline' "
-                     "https://telegram.org; "
-                     "style-src 'self' 'unsafe-inline'; "
-                     "img-src https: data:; connect-src 'self'"})
+                    200, _html, "text/html; charset=utf-8",
+                    {"Cache-Control": "no-cache", "ETag": _etag,
+                     "Content-Security-Policy": _csp})
             if self.path.split("?")[0] == "/import":
                 return self._reply(200, IMPORT_PAGE.encode(),
                                    "text/html; charset=utf-8")
@@ -8904,6 +9152,11 @@ def run_webhook(state):
                     + ("1" if hl_configured() else "0")
                     + " app:3"
                     + f" uptime={int(time.time()) - BOT_STARTED}s"
+                    + f" p95_ext_ms={p95_ms('ext')}"
+                    + f" p95_app_ms={p95_ms('app')}"
+                    + f" p95_upd_ms={p95_ms('upd')}"
+                    + f" breakers_open={breakers_open()}"
+                    + f" dedup_dropped={_DEDUP_DROPPED[0]}"
                     ).encode()
             self._reply(200, body)
 
@@ -12812,6 +13065,35 @@ def selftest():
                       for row in k["inline_keyboard"] for b in row))
         check("app in command list",
               any(c["command"] == "app" for c in COMMANDS))
+        # X-post pack: dedup / breaker / p95 / idempotency / pair cache
+        check("update dedup drops webhook retry",
+              _update_is_duplicate(424242001) is False
+              and _update_is_duplicate(424242001) is True
+              and _update_is_duplicate(None) is False)
+        for _ in range(BREAKER_FAILS):
+            _breaker_result("example.invalid", False)
+        check("circuit breaker opens after repeated transient fails",
+              _breaker_check("example.invalid") is True
+              and _breaker_check("api.telegram.org") is False)
+        _breaker_result("example.invalid", True)
+        check("circuit breaker resets on success",
+              _breaker_check("example.invalid") is False)
+        _record_lat("ext", 100)
+        _record_lat("ext", 200)
+        check("p95 latency computed", p95_ms("ext") >= 100)
+        _idem_put(777, "k1", 200, {"ok": True})
+        check("idempotency replay returns first result",
+              _idem_get(777, "k1") == (200, {"ok": True})
+              and _idem_get(778, "k1") is None)
+        _PAIR_CACHE[SOL] = (time.time(), [{"priceUsd": "1"}])
+        check("pair cache serves fresh hit without network",
+              _fetch_pairs(SOL) == [{"priceUsd": "1"}])
+        del _PAIR_CACHE[SOL]
+        check("batch pairs empty-input safe", _pairs_batch([]) == {})
+        check("miniapp skeleton + debounce + lazy images shipped",
+              "skeleton" in miniapp_html()
+              and "debounce" in miniapp_html()
+              and 'loading="lazy"' in miniapp_html())
     finally:
         globals()["TOKEN"] = _saved_token
 
