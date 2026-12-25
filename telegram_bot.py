@@ -297,6 +297,15 @@ def kb(rows):
                                 for row in rows]}
 
 
+def confirm_kb(action, label):
+    """Button confirmation (replaces all ✅ Confirm buttons)."""
+    return kb([
+        [(f"✅ {label}", f"confirm:{action}"),
+         ("✖️ Cancel", "confirm:cancel")],
+        [("⬅️ Menu", "m:menu")],
+    ])
+
+
 MAIN_KB = kb([
     [("👤 Profile", "m:profile"), ("📊 Positions", "m:positions")],
     [("👛 Wallets", "hub:wallets"), ("📈 Perps", "hub:perps")],
@@ -432,7 +441,8 @@ MODE_KB = kb([
     [("⬅️ Menu", "m:menu")],
 ])
 MODE_CONFIRM_KB = kb([
-    [("✖️ Cancel — stay in demo", "mode:cancel")],
+    [("✅ Confirm LIVE", "confirm:live"),
+     ("✖️ Cancel — stay in demo", "confirm:cancel")],
     [("⬅️ Menu", "m:menu")],
 ])
 RISK_KB = kb([
@@ -1161,7 +1171,7 @@ def user(state, chat_id):
 
 # ---------- Demo/live mode switch ----------
 # Safe default is demo (paper). Live is a per-user persisted state entered
-# only via /mode live + typing CONFIRM LIVE. Live Solana spot execution
+# only via /mode live + ✅ Confirm LIVE button. Live Solana spot execution
 # (Jupiter + RPC simulate + server-side signing) runs only when the
 # server env is configured; otherwise live trades refuse safely (no fake
 # fills). Never asks for, accepts, logs, or stores private keys / seed
@@ -1197,7 +1207,7 @@ def live_setup_status():
                 + ", ".join(missing) + " in the server environment)")
     return ("live Solana spot execution is ready (Jupiter quote + "
             "RPC simulate + server-side signing); each trade still "
-            "needs a generated, funded wallet and typed CONFIRM TRADE")
+            "needs a generated, funded wallet and the ✅ Confirm button")
 
 def live_refusal(u, action="trade"):
     if live_ready():
@@ -1219,8 +1229,8 @@ def live_refusal(u, action="trade"):
 
 def wallet_prompt(u):
     """Auto wallet-generation prompt for live users with no wallet.
-    Sets the pending typed confirmation; generation itself still needs
-    the user to type GENERATE WALLET. Returns (text, kb) or None."""
+    Sets the pending ✅ Confirm button; generation itself still needs
+    the user to tap ✅ Generate wallet. Returns (text, kb) or None."""
     if mode_of(u) != "live" or u.get("wallet") or not live_ready():
         return None
     u["pending_input"] = "wallet_generate"
@@ -1231,16 +1241,15 @@ def wallet_prompt(u):
             "with SOL.\n"
             "⚠️ If the server master key is lost, the wallet cannot "
             "be recovered — start with a small test amount.\n"
-            "Type exactly:\nGENERATE WALLET\n"
-            "Anything else cancels. /mode demo switches back "
-            "instantly."), WALLET_KB
+            "Tap ✅ Generate wallet below, or ✖️ Cancel. "
+            "/mode demo switches back instantly."), confirm_kb("generate", "Generate wallet")
 
 
 def mode_view(u):
     if live_ready():
         nxt = ("Wallet: " + u["wallet"]["address"] + " — fund it "
                "with SOL, paste a Solana CA, and confirm each trade "
-               "with typed CONFIRM TRADE.\n" if u.get("wallet") else
+               "with the ✅ Confirm button.\n" if u.get("wallet") else
                "No wallet yet — switch to live and you'll be "
                "prompted to generate one, then fund it with SOL.\n")
         live_line = ("🔴 Live = real money. Live Solana spot "
@@ -1262,7 +1271,7 @@ def mode_view(u):
 
 def mode_switch(u, target):
     """target: 'demo' (immediate) or 'live' (starts confirmation only;
-    the switch itself needs the typed CONFIRM LIVE in handle())."""
+    the switch itself needs the ✅ Confirm LIVE button)."""
     if target == "demo":
         u["mode"] = "demo"
         u["mode_confirm_pending"] = False
@@ -1281,15 +1290,15 @@ def mode_switch(u, target):
         status = ("Live Solana spot execution is ready. Real money "
                   "will be at risk: after confirming, generate your "
                   "wallet, fund it with SOL, and every trade still "
-                  "needs typed CONFIRM TRADE before broadcast.")
+                  "needs the ✅ Confirm button before broadcast.")
     else:
         status = (f"Right now {live_setup_status()}, so live trades "
                   "will refuse safely — no fake fills.")
     return ("🔴 Switch to LIVE mode?\n"
             + status + "\n"
             "Never send private keys or seed phrases in chat.\n"
-            "To confirm, type exactly:\nCONFIRM LIVE\n"
-            "Anything else cancels. /mode demo switches back anytime."
+            "Tap ✅ Confirm LIVE below, or ✖️ Cancel to stay in "
+            "demo. /mode demo switches back anytime."
             ), MODE_CONFIRM_KB
 
 
@@ -3443,8 +3452,8 @@ def perp_route(state, chat_id, u, sub):
 # $BX_WALLET_MASTER_KEY, per-user random salt, info bound to chat id),
 # random 96-bit nonce, AAD version tag. Plaintext seed/private key is
 # never stored, logged, or sent in chat. Generation requires live mode
-# + typed confirmation; demo never requires a wallet. Seed export is
-# Ephemeral export only (warnings, typed gates, auto-delete). The live
+# + ✅ Confirm button; demo never requires a wallet. Seed export is
+# Ephemeral export only (warnings, button gates, auto-delete). The live
 # signer decrypts server-side in memory only. Fail closed: no master key or
 # no cryptography library -> generation refuses.
 
@@ -3569,8 +3578,8 @@ def wallets_view(u):
     else:
         lines.append("No wallet generated. Demo mode never requires "
                      "one. Generation is explicit, in live mode only: "
-                     "/mode live (typed CONFIRM LIVE), then Generate "
-                     "wallet + typed confirmation.")
+                     "/mode live (the ✅ Confirm button), then Generate "
+                     "wallet + ✅ Confirm button.")
     if not _wallet_master_key():
         lines.append("⚠️ Wallet generation is not configured on the "
                      "server (BX_WALLET_MASTER_KEY not set) — it will "
@@ -3578,7 +3587,7 @@ def wallets_view(u):
     if live_ready():
         lines.append("Live Solana spot execution is ready (Jupiter + "
                      "simulate + server-side signing); each trade "
-                     "needs typed CONFIRM TRADE.")
+                     "needs the ✅ Confirm button.")
     else:
         lines.append(f"Live execution is not configured yet: "
                      f"{live_setup_status()}.")
@@ -3593,8 +3602,8 @@ def wallet_generate_start(u, name="main"):
     name = (name or "main").strip().lower()[:24] or "main"
     if mode_of(u) != "live":
         return ("👛 Wallet generation is a live-mode action. Demo "
-                "never requires a wallet.\n/mode live + typed "
-                "CONFIRM LIVE first, then generate here."), WALLET_KB
+                "never requires a wallet.\n/mode live + ✅ "
+                "Confirm LIVE first, then generate here."), WALLET_KB
     wallets = wallets_map(u)
     if name in wallets:
         return (f"👛 Wallet '{name}' already exists. "
@@ -3619,7 +3628,7 @@ def wallet_generate_start(u, name="main"):
             "route (not Telegram).\n"
             "⚠️ If the server master key is lost, the wallet cannot "
             "be recovered — fund only a small test amount first.\n"
-            "Type exactly:\nGENERATE WALLET"), WALLET_KB
+            "Tap ✅ Generate wallet below, or ✖️ Cancel."), confirm_kb("generate", "Generate wallet")
 
 
 def wallet_generate_confirm(u, chat_id):
@@ -3646,8 +3655,8 @@ def wallet_generate_confirm(u, chat_id):
             "Seed stored encrypted at rest; export is ephemeral "
             "with auto-delete.\n"
             "Next: fund this address with a small amount of SOL, "
-            "paste a Solana CA, and confirm the trade with typed "
-            "CONFIRM TRADE.\n"
+            "paste a Solana CA, and confirm the trade with the "
+            "✅ Confirm trade button.\n"
             "⚠️ Start small: if the server master key is lost, the "
             "wallet cannot be recovered."), WALLET_KB
 
@@ -3711,7 +3720,7 @@ def _schedule_seed_delete(state, chat_id, message_id, ttl=None):
 
 
 def wallet_export_view(u):
-    """Ephemeral plaintext export: warnings + two typed confirmations,
+    """Ephemeral plaintext export: warnings + two ✅ Confirm buttons,
     private chat only, auto-delete on Back/timeout/next action."""
     if not u.get("wallet"):
         return ("📤 No wallet to export. Generate one in live mode "
@@ -3736,7 +3745,7 @@ def wallet_export_view(u):
             "message/tap — whichever comes first. Deletion cannot "
             "undo a screenshot/copy.\n"
             "• Store it offline (paper/metal) before you tap.\n"
-            "Type exactly:\nEXPORT SEED"), WALLET_KB
+            "Tap ✅ I understand below, or ✖️ Cancel."), confirm_kb("export1", "I understand — continue")
 
 
 def wallet_export_confirm(u):
@@ -3747,8 +3756,7 @@ def wallet_export_confirm(u):
             "recording/sharing is off.\n"
             f"It auto-deletes in {seed_export_ttl()}s / on Back / "
             "on your next action.\n"
-            "Type exactly:\nSHOW SEED\n"
-            "Anything else cancels."), WALLET_KB
+            "Tap ✅ Show seed below, or ✖️ Cancel."), confirm_kb("export2", "Show seed")
 
 
 def wallet_export_show(u, chat_id):
@@ -3789,7 +3797,7 @@ def wallet_export_show(u, chat_id):
 # ---------- Live spot signer (Solana via Jupiter, server-side) ----------
 # Functional when configured: BX_LIVE_EXECUTION=1 + BX_WALLET_MASTER_KEY
 # + generated wallet funded with SOL. Flow: quote (Jupiter) -> simulate
-# (Solana RPC simulateTransaction) -> typed CONFIRM TRADE -> re-quote,
+# (Solana RPC simulateTransaction) -> the ✅ Confirm button -> re-quote,
 # re-simulate, sign in memory (seed decrypted briefly, never logged or
 # sent in chat), broadcast, confirm status. Any failure = no broadcast,
 # no fake fill. RPC: $BX_SOLANA_RPC_URL (default public mainnet-beta).
@@ -3910,7 +3918,7 @@ def _token_balance_raw(owner_b58, mint):
 
 def live_trade_prepare(u, chat_id, side, ca, usd=None, pct=None):
     """Quote + simulate a live Solana spot trade; stores pending trade
-    for typed CONFIRM TRADE. Returns (text, kb). No broadcast here."""
+    for the ✅ Confirm button. Returns (text, kb). No broadcast here."""
     if not live_configured():
         return live_refusal(u, f"live {side}")
     w = u.get("wallet")
@@ -3919,7 +3927,7 @@ def live_trade_prepare(u, chat_id, side, ca, usd=None, pct=None):
         if prompt:
             return ("🔴 LIVE — no wallet yet.\n" + prompt[0]), prompt[1]
         return ("🔴 LIVE — no wallet yet. Generate one first: "
-                "Wallets → Generate wallet (typed confirmation), "
+                "Wallets → Generate wallet (✅ Confirm button), "
                 "then fund it with SOL."), WALLET_KB
     if ca.startswith("0x") or not is_ca(ca):
         return ("🔴 LIVE — live execution currently supports Solana "
@@ -3970,9 +3978,9 @@ def live_trade_prepare(u, chat_id, side, ca, usd=None, pct=None):
             f"price impact {impact}% · slippage cap "
             f"{slippage_bps / 100:g}% · priority fee auto.\n"
             f"Dry-run: {detail}.\n"
-            "⚠️ Real funds. Type exactly:\nCONFIRM TRADE\n"
-            "Anything else cancels. Quote re-checked + re-simulated "
-            "before broadcast."), MODE_KB
+            "⚠️ Real funds. Tap ✅ Confirm trade below, or "
+            "✖️ Cancel. Quote re-checked + re-simulated "
+            "before broadcast."), confirm_kb("trade", "Confirm trade")
 
 
 def live_trade_execute(u, chat_id):
@@ -4046,7 +4054,7 @@ def live_trade_execute(u, chat_id):
 # requires BX_HL_MAINNET_CONFIRM=I_UNDERSTAND_MAINNET in server env.
 # Caps: BX_HL_MAX_NOTIONAL_USD (default 100, hard 1000),
 # BX_HL_MAX_LEV (default 5, hard 20). Every order: prepare (meta/mid/
-# account checks) -> typed CONFIRM PERP -> re-check price drift/account
+# account checks) -> the ✅ Confirm button -> re-check price drift/account
 # -> updateLeverage (isolated) -> IOC order. No fake fills: venue
 # response statuses are reported verbatim. Signing is Hyperliquid L1
 # phantom-agent EIP-712; the HL key is HMAC-derived from the encrypted
@@ -4411,7 +4419,7 @@ def hl_perps_view(u):
         "/perps short <SYM> <margin$> <lev>x [tp%] [sl%]\n"
         "/perps close <SYM> [pct]\n"
         "Fund: deposit USDC to the address above on Hyperliquid "
-        f"({hl_network()}). Each order needs typed CONFIRM PERP.")
+        f"({hl_network()}). Each order needs the ✅ Confirm button.")
     return "\n".join(lines), PERPS_KB
 
 
@@ -4475,8 +4483,8 @@ def hl_perp_prepare(u, chat_id, side, symbol, margin, lev,
             + f"account ${account_value:,.2f}\n"
             "⚠️ Real funds, leverage can liquidate margin. IOC limit "
             "with 1% slippage cap; price re-checked before send.\n"
-            "Type exactly:\nCONFIRM PERP\nAnything else cancels."
-            ), PERPS_KB
+            "Tap ✅ Confirm perp below, or ✖️ Cancel."
+            ), confirm_kb("perp", "Confirm perp")
 
 
 def hl_perp_close_prepare(u, chat_id, symbol, pct=100.0):
@@ -4513,8 +4521,8 @@ def hl_perp_close_prepare(u, chat_id, symbol, pct=100.0):
             f"{hl_network()}\nSize {size:g} reduce-only @ mid "
             f"${mid:,.6g} · entry ${float(pos.get('entryPx') or 0):,.6g}"
             f" · uPnL ${float(pos.get('unrealizedPnl') or 0):+,.2f}\n"
-            "Type exactly:\nCONFIRM PERP\nAnything else cancels."
-            ), PERPS_KB
+            "Tap ✅ Confirm perp below, or ✖️ Cancel."
+            ), confirm_kb("perp", "Confirm perp")
 
 
 def hl_perp_execute(u, chat_id):
@@ -4642,16 +4650,16 @@ def hl_perps_cmd(u, args):
 
 # ---------- All gated live features, configured ----------
 # Every formerly-gated feature is wired behind server env switches +
-# caps + typed confirmations. Nothing executes on a tap alone:
+# caps + ✅ Confirm buttons. Nothing executes on a tap alone:
 #   withdraw  BX_WITHDRAW_LIVE=1  cap BX_WITHDRAW_MAX_USD (def 100)
 #   bridge    BX_BRIDGE_LIVE=1    cap BX_BRIDGE_MAX_USD   (def 100)
 #             deBridge DLN Solana -> EVM, quote/simulate/sign/send
 #   multiwallet BX_MAX_WALLETS (def 5) encrypted wallets, active switch
 #   perps     BX_PERPS_LIVE=1 Hyperliquid (testnet default, above)
 #   limit/dca BX_LIMIT_LIVE=1 / BX_DCA_LIVE=1 cap BX_ORDER_MAX_USD
-#             typed CONFIRM ORDER authorizes trigger execution
-#   copy      BX_COPY_LIVE=1 cap BX_COPY_MAX_USD/day, typed CONFIRM
-#             COPY, mirrors target wallet swaps detected on-chain
+#             the ✅ Confirm button authorizes trigger execution
+#   copy      BX_COPY_LIVE=1 cap BX_COPY_MAX_USD/day, ✅ Confirm
+#             button, mirrors target wallet swaps detected on-chain
 # All also require live mode + live spot configured + generated wallet.
 # Venue/RPC failures abort with verbatim errors; no fake fills.
 
@@ -4788,7 +4796,7 @@ def withdraw_view(u):
              gated_status_text()]
     if mode_of(u) != "live":
         lines.append("Demo cash is paper and cannot be withdrawn. "
-                     "/mode live + CONFIRM LIVE to use live withdraw.")
+                     "/mode live + ✅ Confirm LIVE to use live withdraw.")
     elif not gated_configured("withdraw"):
         lines.append("Withdraw gated: missing "
                      + ", ".join(gated_missing("withdraw")) + ".")
@@ -4803,7 +4811,7 @@ def withdraw_view(u):
         lines.append(f"Active wallet {w['address']}\nBalance: {bal_txt}"
                      f"\n/withdraw <solanaAddress> <amountSOL>\n"
                      f"Cap ${_env_cap('BX_WITHDRAW_MAX_USD', 100, 1000):g}"
-                     " per withdrawal · typed CONFIRM WITHDRAW · "
+                     " per withdrawal · the ✅ Confirm button · "
                      "0.001 SOL fee reserve kept.")
     return "\n".join(lines), HUB_KB
 
@@ -4853,8 +4861,9 @@ def withdraw_cmd(u, chat_id, args):
             + (f" (~${amount * price:,.2f})" if price else "")
             + f"\nFrom: {w['address']}\nTo: {dest}\n"
             "⚠️ Real funds, irreversible. Check the destination "
-            "character by character.\nType exactly:\n"
-            "CONFIRM WITHDRAW\nAnything else cancels."), HUB_KB
+            "character by character.\nTap ✅ Confirm withdraw "
+            "below, or ✖️ Cancel."), confirm_kb(
+                "withdraw", "Confirm withdraw")
 
 
 def withdraw_execute(u, chat_id):
@@ -4966,7 +4975,7 @@ def bridge_view(u):
              "Example: /bridge sol 0.1 arbitrum 0xYourAddress usdc",
              "/bridge status <orderId> — track an order",
              f"Cap ${_env_cap('BX_BRIDGE_MAX_USD', 100, 1000):g} · "
-             "quote + simulate + typed CONFIRM BRIDGE."]
+             "quote + simulate + the ✅ Confirm button."]
     if mode_of(u) != "live":
         lines.append("Demo mode: bridge is live-only. /mode live first.")
     elif not gated_configured("bridge"):
@@ -5036,8 +5045,8 @@ def bridge_cmd(u, chat_id, args):
             f"Order: {d.get('orderId', '?')}\n"
             "⚠️ Real funds, solver-filled, fees included in quote. "
             "Fresh quote + simulate before broadcast.\n"
-            "Type exactly:\nCONFIRM BRIDGE\nAnything else cancels."
-            ), HUB_KB
+            "Tap ✅ Confirm bridge below, or ✖️ Cancel."
+            ), confirm_kb("bridge", "Confirm bridge")
 
 
 def bridge_execute(u, chat_id):
@@ -5102,9 +5111,9 @@ def multiwallet_view(u):
         lines.append(f"{mark} {name}: {rec['address']}")
     if not wallets:
         lines.append("None yet. Demo never requires a wallet; live "
-                     "generation is explicit + typed confirmation.")
-    lines.append("/wallet new <name> — generate another (live, typed "
-                 "GENERATE WALLET)\n/wallet switch <name> — make active"
+                     "generation is explicit + ✅ Confirm button.")
+    lines.append("/wallet new <name> — generate another (live, ✅ "
+                 "Generate wallet button)\n/wallet switch <name> — make active"
                  "\n/wallet list — this view · /wallet export — "
                  "ephemeral seed export of active wallet\n"
                  "All live features (spot/perps/withdraw/bridge/"
@@ -5132,7 +5141,7 @@ def live_orders_text(u):
     if not orders:
         lines.append("No live orders. /limit buy <CA> <usd> <target> · "
                      "/dca <CA> <usd> <everyMinutes> <count> in live "
-                     "mode (typed CONFIRM ORDER authorizes trigger "
+                     "mode (the ✅ Confirm button authorizes trigger "
                      "execution within caps).")
     for o in orders:
         if o["kind"] == "dca":
@@ -5175,8 +5184,8 @@ def _live_order_prepare(u, order):
             "⚠️ Real funds. Confirming authorizes automatic execution "
             "at trigger/schedule from the active wallet (Jupiter quote "
             "+ simulate + slippage cap each time, 7-day expiry, "
-            "/cancel L<id> anytime).\nType exactly:\nCONFIRM ORDER\n"
-            "Anything else cancels."), HUB_KB
+            "/cancel L<id> anytime).\nTap ✅ Confirm order below, "
+            "or ✖️ Cancel."), confirm_kb("order", "Confirm order")
 
 
 def live_order_confirm(u):
@@ -5198,7 +5207,7 @@ def live_order_confirm(u):
 
 def live_spot_execute_direct(u, chat_id, side, ca, usd=None, pct=None):
     """Authorized execution (limit/DCA/copy): prepare+execute, no
-    per-trade typed confirm — authorization was the order confirm."""
+    per-trade ✅ Confirm button — authorization was the order confirm."""
     text, _ = live_trade_prepare(u, chat_id, side, ca, usd=usd, pct=pct)
     if not u.get("pending_live_trade"):
         return text
@@ -5304,7 +5313,7 @@ def copy_live_view(u):
                      "Buy> [maxUsdPerDay] — mirrors that wallet's "
                      "token buys (fixed $) and sells (% of their "
                      "position) from your active wallet. Typed "
-                     "CONFIRM COPY authorizes it; daily cap + "
+                     "✅ Confirm button authorizes it; daily cap + "
                      "/copy off kill switch.")
     return "\n".join(lines), HUB_KB
 
@@ -5341,8 +5350,8 @@ def copy_live_prepare(u, args):
             "sells mirror their % sold.\n⚠️ Real funds, automatic "
             "execution (quote+simulate+slippage cap each trade). "
             "Only trades after you confirm are mirrored. /copy off "
-            "stops anytime.\nType exactly:\nCONFIRM COPY\n"
-            "Anything else cancels."), HUB_KB
+            "stops anytime.\nTap ✅ Confirm copy below, or "
+            "✖️ Cancel."), confirm_kb("copy", "Confirm copy")
 
 
 def copy_live_confirm(u):
@@ -5432,10 +5441,10 @@ def hub_view(u):
     for title, feats in HUB_SECTIONS.values():
         lines.append(title + ": " + " · ".join(
             label.split(" ", 1)[-1] for _, label in feats))
-    lines.append("Live features are env-gated + capped + typed-"
+    lines.append("Live features are env-gated + capped + button-"
                  "confirm: withdraw, bridge, multi-wallet, perps, "
                  "limit, DCA, copy. Demo is the default; live needs "
-                 "/mode live + typed CONFIRM LIVE. Never send keys/"
+                 "/mode live + the ✅ Confirm button. Never send keys/"
                  "seed phrases in chat.\n" + gated_status_text())
     return "\n".join(lines), HUB_KB
 
@@ -5593,8 +5602,8 @@ def hub_route(state, chat_id, u, feature):
 
 
 HELP = ("✦ BX Trader — multi-chain trading bot.\n"
-        "Modes: 🟢 Demo (default, paper) · 🔴 Live (typed CONFIRM "
-        "LIVE, generate + fund wallet, typed CONFIRM TRADE per "
+        "Modes: 🟢 Demo (default, paper) · 🔴 Live (✅ Confirm "
+        "LIVE button, generate + fund wallet, the ✅ Confirm button per "
         "trade; Solana spot via Jupiter when server-configured). "
         "/mode to switch · /hub "
         "for the full menu.\n"
@@ -5626,18 +5635,93 @@ HELP = ("✦ BX Trader — multi-chain trading bot.\n"
         "/risk — Risk Desk: concentration, TP/SL distance, $ at risk\n"
         "/review — closed-trade expectancy, profit factor, payoff\n"
         "/size [risk%] — clip sized to risk % of equity at the SL\n"
-        "/mode — demo/live switch (demo default; live needs typed "
-        "CONFIRM LIVE, then wallet generation prompt; never send "
+        "/mode — demo/live switch (demo default; live needs "
+        "✅ Confirm LIVE button, then wallet generation prompt; never send "
         "keys/seed phrases in chat)\n"
         "/hub — all-features menu (demo default)\n"
         "Live gated+capped: /wallet new|switch|list|export · "
         "/withdraw <addr> <SOL> · /bridge sol|usdc <amt> <chain> "
         "<evmAddr> [usdc] · /perps (Hyperliquid) · live /limit /dca "
-        "(CONFIRM ORDER) · /copy live <wallet> <usd> · /gated status\n"
+        "(✅ Confirm button) · /copy live <wallet> <usd> · /gated status\n"
         "/reset — wipe demo\n\n"
         "Standard auto-sell ladder: 50% @ 2x · 20% @ 5x · 15% @ 10x · 10% @ 25x · 5% moonbag · SL −50%. "
         "Presets are optional.\n"
         "Fees simulated per chain.")
+
+
+def confirm_live(u):
+    """✅ Confirm LIVE button: switch to live mode."""
+    u["mode"] = "live"
+    u["mode_confirm_pending"] = False
+    if not live_ready():
+        return ("🔴 LIVE MODE is ON for this chat.\n"
+                f"But {live_setup_status()} — buys/sells will "
+                "refuse safely, no fake fills, and demo "
+                "positions are untouched.\n"
+                "Never send private keys or seed phrases in "
+                "chat.\n/mode demo switches back instantly."
+                ), MODE_KB
+    prompt = wallet_prompt(u)
+    if prompt:
+        return ("🔴 LIVE MODE is ON for this chat.\n"
+                "Live Solana spot execution is ready. Demo "
+                "positions are untouched.\n"
+                + prompt[0]), prompt[1]
+    return ("🔴 LIVE MODE is ON for this chat.\n"
+            "Live Solana spot execution is ready. Wallet: "
+            + u["wallet"]["address"] + "\n"
+            "Fund it with SOL, paste a Solana CA, and confirm "
+            "each trade with the ✅ Confirm button.\n"
+            "Never send private keys or seed phrases in chat.\n"
+            "/mode demo switches back instantly."), WALLET_KB
+
+
+def confirm_action(u, chat_id, action):
+    """Inline ✅ Confirm / ✖️ Cancel buttons for every gated action.
+    Stale buttons (no matching pending state) refuse safely."""
+    if action == "cancel":
+        u["mode_confirm_pending"] = False
+        if u.get("pending_input") in (
+                "wallet_generate", "wallet_export",
+                "wallet_export_show", "confirm_withdraw",
+                "confirm_bridge", "confirm_order", "confirm_copy",
+                "live_perp", "live_trade"):
+            u["pending_input"] = ""
+        for _k in ("pending_withdraw", "pending_bridge",
+                   "pending_live_order", "pending_copy_live",
+                   "pending_live_perp", "pending_live_trade",
+                   "pending_wallet_name"):
+            u.pop(_k, None)
+        return ("✖️ Cancelled — nothing executed.",
+                main_kb(u))
+    pend = u.get("pending_input")
+    if action == "live" and u.get("mode_confirm_pending"):
+        return confirm_live(u)
+    routes = {
+        "generate": ("wallet_generate",
+                     lambda: wallet_generate_confirm(u, chat_id)),
+        "export1": ("wallet_export",
+                    lambda: wallet_export_confirm(u)),
+        "export2": ("wallet_export_show",
+                    lambda: wallet_export_show(u, chat_id)),
+        "trade": ("live_trade",
+                  lambda: live_trade_execute(u, chat_id)),
+        "perp": ("live_perp",
+                 lambda: hl_perp_execute(u, chat_id)),
+        "withdraw": ("confirm_withdraw",
+                     lambda: withdraw_execute(u, chat_id)),
+        "bridge": ("confirm_bridge",
+                   lambda: bridge_execute(u, chat_id)),
+        "order": ("confirm_order",
+                  lambda: live_order_confirm(u)),
+        "copy": ("confirm_copy",
+                 lambda: copy_live_confirm(u)),
+    }
+    if action in routes and pend == routes[action][0]:
+        u["pending_input"] = ""
+        return routes[action][1]()
+    return ("⌛ That confirmation expired or was already used — "
+            "nothing executed. Start the action again."), main_kb(u)
 
 
 def handle(state, chat_id, text, name=None, user_id=None, username=None):
@@ -5661,34 +5745,11 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
                 "move funds to a fresh wallet. Live credentials belong "
                 "only in secure external setup."), MAIN_KB
     if u.get("mode_confirm_pending"):
-        if text.strip().upper() == "CONFIRM LIVE":
-            u["mode"] = "live"
-            u["mode_confirm_pending"] = False
-            if not live_ready():
-                return ("🔴 LIVE MODE is ON for this chat.\n"
-                        f"But {live_setup_status()} — buys/sells will "
-                        "refuse safely, no fake fills, and demo "
-                        "positions are untouched.\n"
-                        "Never send private keys or seed phrases in "
-                        "chat.\n/mode demo switches back instantly."
-                        ), MODE_KB
-            prompt = wallet_prompt(u)
-            if prompt:
-                return ("🔴 LIVE MODE is ON for this chat.\n"
-                        "Live Solana spot execution is ready. Demo "
-                        "positions are untouched.\n"
-                        + prompt[0]), prompt[1]
-            return ("🔴 LIVE MODE is ON for this chat.\n"
-                    "Live Solana spot execution is ready. Wallet: "
-                    + u["wallet"]["address"] + "\n"
-                    "Fund it with SOL, paste a Solana CA, and confirm "
-                    "each trade with typed CONFIRM TRADE.\n"
-                    "Never send private keys or seed phrases in chat.\n"
-                    "/mode demo switches back instantly."), WALLET_KB
-        u["mode_confirm_pending"] = False
         if not text.strip().startswith("/"):
-            return ("✖️ Live switch cancelled — still 🟢 DEMO (paper). "
-                    "/mode live restarts the confirmation."), MODE_KB
+            return ("🔴 Tap ✅ Confirm LIVE to switch, or "
+                    "✖️ Cancel to stay in demo — typing no longer "
+                    "confirms."), MODE_CONFIRM_KB
+        u["mode_confirm_pending"] = False
         # a command cancels the pending confirmation, then runs normally
     if u.get("pending_input") in ("perp_long", "perp_short"):
         _side = u["pending_input"][5:]
@@ -5703,59 +5764,29 @@ def handle(state, chat_id, text, name=None, user_id=None, username=None):
         if not text.strip().startswith("/"):
             _, _side, _ca = _pend.split(":", 2)
             return perps_cmd(u, [_side, _ca] + text.strip().split())
-    if u.get("pending_input") in ("wallet_generate", "wallet_export",
-                                  "wallet_export_show"):
-        _pend = u["pending_input"]
-        u["pending_input"] = ""
+    if u.get("pending_input") in (
+            "wallet_generate", "wallet_export", "wallet_export_show",
+            "confirm_withdraw", "confirm_bridge", "confirm_order",
+            "confirm_copy", "live_perp", "live_trade"):
         if not text.strip().startswith("/"):
-            if _pend == "wallet_generate" \
-                    and text.strip().upper() == "GENERATE WALLET":
-                return wallet_generate_confirm(u, chat_id)
-            if _pend == "wallet_export" \
-                    and text.strip().upper() == "EXPORT SEED":
-                return wallet_export_confirm(u)
-            if _pend == "wallet_export_show" \
-                    and text.strip().upper() == "SHOW SEED":
-                return wallet_export_show(u, chat_id)
-            return ("✖️ Cancelled — nothing generated or exported.",
-                    WALLET_KB)
-    if u.get("pending_input") in ("confirm_withdraw", "confirm_bridge",
-                                  "confirm_order", "confirm_copy"):
-        _pend = u["pending_input"]
+            return ("👆 Tap the ✅ Confirm button to proceed, or "
+                    "✖️ Cancel — typing no longer confirms."), confirm_kb(
+                    {"wallet_generate": "generate",
+                     "wallet_export": "export1",
+                     "wallet_export_show": "export2",
+                     "confirm_withdraw": "withdraw",
+                     "confirm_bridge": "bridge",
+                     "confirm_order": "order",
+                     "confirm_copy": "copy",
+                     "live_perp": "perp",
+                     "live_trade": "trade"}[u["pending_input"]],
+                    "Confirm")
+        # command cancels the pending confirmation
         u["pending_input"] = ""
-        _want = {"confirm_withdraw": "CONFIRM WITHDRAW",
-                 "confirm_bridge": "CONFIRM BRIDGE",
-                 "confirm_order": "CONFIRM ORDER",
-                 "confirm_copy": "CONFIRM COPY"}[_pend]
-        if text.strip().upper() == _want:
-            if _pend == "confirm_withdraw":
-                return withdraw_execute(u, chat_id)
-            if _pend == "confirm_bridge":
-                return bridge_execute(u, chat_id)
-            if _pend == "confirm_order":
-                return live_order_confirm(u)
-            return copy_live_confirm(u)
         for _k in ("pending_withdraw", "pending_bridge",
-                   "pending_live_order", "pending_copy_live"):
+                   "pending_live_order", "pending_copy_live",
+                   "pending_live_perp", "pending_live_trade"):
             u.pop(_k, None)
-        if not text.strip().startswith("/"):
-            return ("✖️ Cancelled — nothing executed.", HUB_KB)
-    if u.get("pending_input") == "live_perp":
-        u["pending_input"] = ""
-        if text.strip().upper() == "CONFIRM PERP":
-            return hl_perp_execute(u, chat_id)
-        u.pop("pending_live_perp", None)
-        if not text.strip().startswith("/"):
-            return ("✖️ Live perp cancelled — nothing sent.",
-                    PERPS_KB)
-    if u.get("pending_input") == "live_trade":
-        u["pending_input"] = ""
-        if text.strip().upper() == "CONFIRM TRADE":
-            return live_trade_execute(u, chat_id)
-        u.pop("pending_live_trade", None)
-        if not text.strip().startswith("/"):
-            return ("✖️ Live trade cancelled — nothing broadcast.",
-                    MODE_KB)
     if u.get("pending_input") == "addbalance":
         if text.strip().startswith("/"):
             u["pending_input"] = ""  # any command cancels the prompt
@@ -6140,6 +6171,8 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
     u["_chat_id"] = chat_id
     MAIN_KB = main_kb(u)  # live mode hides demo-only buttons
     _touch(u, user_id, username)
+    if data.startswith("confirm:"):
+        return confirm_action(u, chat_id, data[8:])
     if data.startswith("adm:"):
         return handle_admin(state, user_id, [data[4:]])
     if data in ("m:menu", "m:help"):
@@ -6194,7 +6227,7 @@ def handle_callback(state, chat_id, data, user_id=None, username=None):
     if data == "mode:demo":
         return mode_switch(u, "demo")
     if data == "mode:live":
-        return mode_switch(u, "live")  # starts confirmation; typed only
+        return mode_switch(u, "live")  # ✅ Confirm LIVE button
     if data == "mode:cancel":
         u["mode_confirm_pending"] = False
         return (f"✖️ Cancelled — mode stays {mode_label(u)}."), MODE_KB
@@ -7623,8 +7656,8 @@ def main():
         ("getMyDescription", "description", "setMyDescription",
          {"description": "BX Trader — multi-chain trading bot (Trojan/Maestro-style hub: "
           "spot, perps, sniper, copy, limit/DCA, risk desk). Modes: Demo "
-          "(default, paper) and Live (CONFIRM LIVE + funded wallet + "
-          "CONFIRM TRADE). Paste any CA, link, or ticker."}),
+          "(default, paper) and Live (✅ Confirm LIVE + funded wallet + "
+          "✅ Confirm trade). Paste any CA, link, or ticker."}),
         ("getMyShortDescription", "short_description",
          "setMyShortDescription",
          {"short_description": "Multi-chain trading bot — Demo (paper) + Live modes."}),
@@ -8424,17 +8457,21 @@ def selftest():
     t, k = handle(_st5, _chat5, "/mode live")
     check("/mode live alone does NOT switch — confirmation required",
           _u5["mode"] == "demo" and _u5["mode_confirm_pending"]
-          and "CONFIRM LIVE" in t and "private keys" in t)
-    t, k = handle(_st5, _chat5, "yes")
-    check("non-confirmation reply cancels live switch",
+          and "Confirm LIVE" in t and "private keys" in t)
+    t, k = handle(_st5, _chat5, "CONFIRM LIVE")
+    check("typing no longer confirms live switch",
+          _u5["mode"] == "demo" and _u5["mode_confirm_pending"]
+          and "typing no longer confirms" in t)
+    t, k = handle_callback(_st5, _chat5, "confirm:cancel")
+    check("cancel button cancels live switch",
           _u5["mode"] == "demo" and not _u5["mode_confirm_pending"]
-          and "cancelled" in t)
+          and "Cancelled" in t)
     t, k = handle_callback(_st5, _chat5, "mode:live")
     check("live button alone does NOT switch either",
           _u5["mode"] == "demo" and _u5["mode_confirm_pending"])
     _cash5 = _u5["cash"]
-    t, k = handle(_st5, _chat5, "CONFIRM LIVE")
-    check("typed CONFIRM LIVE switches, persisted per-user",
+    t, k = handle_callback(_st5, _chat5, "confirm:live")
+    check("the ✅ Confirm button switches, persisted per-user",
           _u5["mode"] == "live" and not _u5["mode_confirm_pending"]
           and "LIVE MODE is ON" in t
           and json.loads(json.dumps(_st5))[str(_chat5)]["mode"] == "live")
@@ -8471,7 +8508,7 @@ def selftest():
           "DEMO (paper) — bought $10" in t and sol_key in _u5["positions"])
     check("/mode in command menu + help",
           any(c["command"] == "mode" for c in COMMANDS)
-          and "/mode" in HELP and "CONFIRM LIVE" in HELP)
+          and "/mode" in HELP and "Confirm LIVE" in HELP)
 
     # --- Trojan-style hub menu parity ---
     _st6, _chat6 = {}, 9999
@@ -8759,7 +8796,7 @@ def selftest():
     check("HELP frames BX as trading bot with Demo/Live modes",
           "multi-chain trading bot" in HELP
           and "Demo (default, paper)" in HELP
-          and "CONFIRM TRADE per" in HELP
+          and "Confirm button per" in HELP
           and "demo-only" not in HELP.lower())
     check("command menu has no demo-only framing",
           all("demo only" not in c["description"].lower()
@@ -8835,7 +8872,7 @@ def selftest():
         check("wallet generation blocked in demo mode",
               "live-mode action" in t and not _u10.get("wallet"))
         handle(_st10, _chat10, "/mode live")
-        handle(_st10, _chat10, "CONFIRM LIVE")
+        handle_callback(_st10, _chat10, "confirm:live")
         t, k = handle(_st10, _chat10, "/wallet generate")
         check("wallet generation refuses without master key (fail closed)",
               "refused" in t and not _u10.get("wallet"))
@@ -8843,13 +8880,17 @@ def selftest():
             os.environ["BX_WALLET_MASTER_KEY"] = _b64.b64encode(
                 _dummy_master).decode()
             t, k = handle(_st10, _chat10, "/wallet generate")
-            check("wallet generate needs typed confirmation",
-                  "GENERATE WALLET" in t and not _u10.get("wallet"))
+            check("wallet generate needs ✅ Confirm button",
+                  "Generate wallet" in t and not _u10.get("wallet"))
             t, k = handle(_st10, _chat10, "yes")
-            check("wallet generate cancelled without exact phrase",
+            check("typing does not generate wallet",
+                  "typing no longer confirms" in t
+                  and not _u10.get("wallet"))
+            t, k = handle_callback(_st10, _chat10, "confirm:cancel")
+            check("cancel button cancels wallet generate",
                   "Cancelled" in t and not _u10.get("wallet"))
             handle(_st10, _chat10, "/wallet generate")
-            t, k = handle(_st10, _chat10, "GENERATE WALLET")
+            t, k = handle_callback(_st10, _chat10, "confirm:generate")
             _w = _u10.get("wallet") or {}
             _seed_back = wallet_decrypt_seed(_w, _chat10)
             check("wallet generated: address shown, seed never in reply/state",
@@ -8863,11 +8904,11 @@ def selftest():
             check("seed export step 1 warns, delivers nothing",
                   "step 1 of 2" in t and "auto-deletes" in t
                   and _seed_back.hex() not in t)
-            t, k = handle(_st10, _chat10, "EXPORT SEED")
+            t, k = handle_callback(_st10, _chat10, "confirm:export1")
             check("seed export step 2 final warning, delivers nothing",
-                  "step 2 of 2" in t and "SHOW SEED" in t
+                  "step 2 of 2" in t and "Show seed" in t
                   and _seed_back.hex() not in t)
-            t, k = handle(_st10, _chat10, "SHOW SEED")
+            t, k = handle_callback(_st10, _chat10, "confirm:export2")
             check("seed export ephemeral plaintext + warnings + back",
                   t.startswith("\x00SEED\x00")
                   and _seed_back.hex() in t
@@ -8966,17 +9007,17 @@ def selftest():
         try:
             _st12, _chat12 = {}, 560
             handle(_st12, _chat12, "/mode live")
-            t, k = handle(_st12, _chat12, "CONFIRM LIVE")
+            t, k = handle_callback(_st12, _chat12, "confirm:live")
             _u12 = _st12[str(_chat12)]
             check("configured CONFIRM LIVE: ready copy, no contradiction, "
                   "auto wallet prompt",
                   "LIVE MODE is ON" in t and "is ready" in t
                   and "not ready" not in t and "refuse" not in t
-                  and "GENERATE WALLET" in t
+                  and "Generate wallet" in t
                   and _u12.get("pending_input") == "wallet_generate"
                   and not _u12.get("wallet"))
-            t, k = handle(_st12, _chat12, "GENERATE WALLET")
-            check("auto-prompted GENERATE WALLET creates wallet, "
+            t, k = handle_callback(_st12, _chat12, "confirm:generate")
+            check("auto-prompted Generate wallet button creates wallet, "
                   "fund-next copy",
                   "generated" in t and _u12.get("wallet")
                   and "fund this address" in t
@@ -8989,8 +9030,8 @@ def selftest():
             check("gated feature refusal: spot ready, feature gated",
                   "isn't live yet" in t and "spot buy/sell is ready" in t)
             t, k = live_trade_prepare(_u11, _chat11, "buy", SOL, usd=15)
-            check("live prepare: quote + simulate + typed confirm gate",
-                  "CONFIRM TRADE" in t and "Dry-run" in t
+            check("live prepare: quote + simulate + ✅ Confirm button gate",
+                  "Confirm trade" in t and "Dry-run" in t
                   and _u11.get("pending_live_trade"))
             _sim["err"] = {"InstructionError": [0, "Custom"]}
             t, k = live_trade_execute(_u11, _chat11)
@@ -9091,16 +9132,16 @@ def selftest():
                       "Hyperliquid testnet" in t
                       and "Account value $500" in t and "BTC" in t)
                 t, k = handle(_st13, _chat13, "/perps long BTC 10 3x")
-                check("HL prepare: caps + typed CONFIRM PERP gate",
-                      "CONFIRM PERP" in t
+                check("HL prepare: caps + the ✅ Confirm button gate",
+                      "Confirm perp" in t
                       and _u13.get("pending_live_perp"))
-                t, k = handle(_st13, _chat13, "yes")
-                check("HL order cancelled without exact phrase",
-                      "cancelled" in t
+                t, k = handle_callback(_st13, _chat13, "confirm:cancel")
+                check("HL order cancelled via cancel button",
+                      "Cancelled" in t
                       and not any(u2.endswith("/exchange")
                                   for u2, _ in _hl_calls))
                 handle(_st13, _chat13, "/perps long BTC 10 3x 20 10")
-                t, k = handle(_st13, _chat13, "CONFIRM PERP")
+                t, k = handle_callback(_st13, _chat13, "confirm:perp")
                 _ex = [pl for u2, pl in _hl_calls
                        if u2.endswith("/exchange")]
                 check("HL execute: leverage then IOC+TP/SL order, "
@@ -9115,8 +9156,8 @@ def selftest():
                       "exceeds server cap" in t)
                 t, k = handle(_st13, _chat13, "/perps close BTC 50")
                 check("HL close prepare reduce-only gate",
-                      "CLOSE BTC" in t and "CONFIRM PERP" in t)
-                t, k = handle(_st13, _chat13, "CONFIRM PERP")
+                      "CLOSE BTC" in t and "Confirm perp" in t)
+                t, k = handle_callback(_st13, _chat13, "confirm:perp")
                 _ex2 = [pl for u2, pl in _hl_calls
                         if u2.endswith("/exchange")]
                 check("HL close executes reduce-only IOC",
@@ -9219,9 +9260,9 @@ def selftest():
                 # multi-wallet: generate second, switch back
                 t, k = handle(_st14, _chat14, "/wallet new trading")
                 check("multiwallet new prompts typed generate",
-                      "GENERATE WALLET" in t
+                      "Generate wallet" in t
                       and _u14.get("pending_wallet_name") == "trading")
-                t, k = handle(_st14, _chat14, "GENERATE WALLET")
+                t, k = handle_callback(_st14, _chat14, "confirm:generate")
                 check("multiwallet second wallet generated + active",
                       "trading" in _u14["wallets"]
                       and _u14["active_wallet"] == "trading"
@@ -9237,16 +9278,16 @@ def selftest():
                 # withdraw: prepare, cancel, execute
                 t, k = handle(_st14, _chat14, f"/withdraw {_dest} 0.1")
                 check("withdraw prepare typed gate + cap",
-                      "CONFIRM WITHDRAW" in t
+                      "Confirm withdraw" in t
                       and _u14.get("pending_withdraw"))
-                t, k = handle(_st14, _chat14, "yes")
-                check("withdraw cancelled without exact phrase",
+                t, k = handle_callback(_st14, _chat14, "confirm:cancel")
+                check("withdraw cancelled via cancel button",
                       "Cancelled" in t
                       and not any((pl or {}).get("method")
                                   == "sendTransaction"
                                   for _, pl in _rpc_calls))
                 handle(_st14, _chat14, f"/withdraw {_dest} 0.1")
-                t, k = handle(_st14, _chat14, "CONFIRM WITHDRAW")
+                t, k = handle_callback(_st14, _chat14, "confirm:withdraw")
                 check("withdraw executes signed transfer, confirmed",
                       "Withdraw confirmed" in t
                       and "FakeSig111" in t)
@@ -9257,9 +9298,9 @@ def selftest():
                 t, k = handle(_st14, _chat14,
                               f"/bridge sol 0.1 arbitrum {_evm} usdc")
                 check("bridge quote deBridge + typed gate",
-                      "CONFIRM BRIDGE" in t and "14 USDC" in t
+                      "Confirm bridge" in t and "14 USDC" in t
                       and _u14.get("pending_bridge"))
-                t, k = handle(_st14, _chat14, "CONFIRM BRIDGE")
+                t, k = handle_callback(_st14, _chat14, "confirm:bridge")
                 check("bridge executes signed tx + order id",
                       "Bridge confirmed" in t and "0xabc123" in t)
                 t, k = handle(_st14, _chat14,
@@ -9268,13 +9309,13 @@ def selftest():
                 # live limit + DCA: arm, trigger via check
                 t, k = handle(_st14, _chat14,
                               f"/limit buy {SOL} 10 999999")
-                check("live limit prepare typed CONFIRM ORDER",
-                      "CONFIRM ORDER" in t)
-                t, k = handle(_st14, _chat14, "CONFIRM ORDER")
+                check("live limit prepare the ✅ Confirm button",
+                      "Confirm order" in t)
+                t, k = handle_callback(_st14, _chat14, "confirm:order")
                 check("live limit armed #L1",
                       "#L1" in t and len(_u14["live_orders"]) == 1)
                 t, k = handle(_st14, _chat14, f"/dca {SOL} 5 60 2")
-                handle(_st14, _chat14, "CONFIRM ORDER")
+                handle_callback(_st14, _chat14, "confirm:order")
                 check("live DCA armed", len(_u14["live_orders"]) == 2)
                 _u14["live_orders"][1]["next"] = 0
                 _msgs = check_live_orders(_u14, _chat14)
@@ -9288,9 +9329,9 @@ def selftest():
                 # copy live: arm, mirror detected buy, off
                 t, k = handle(_st14, _chat14,
                               f"/copy live {_dest} 10 50")
-                check("copy live prepare typed CONFIRM COPY",
-                      "CONFIRM COPY" in t)
-                t, k = handle(_st14, _chat14, "CONFIRM COPY")
+                check("copy live prepare the ✅ Confirm button",
+                      "Confirm copy" in t)
+                t, k = handle_callback(_st14, _chat14, "confirm:copy")
                 check("copy live armed with baseline sig",
                       _u14["copy_live"]["enabled"]
                       and _u14["copy_live"]["last_sig"] == "CopySig1")

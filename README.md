@@ -287,3 +287,12 @@ typed confirmations (live mode + generated active wallet required):
 - `/gated` shows live configuration status + caps.
 Selftest: `python3 telegram_bot.py --selftest` (346/346, 2026-12-25,
 mocked RPC/Jupiter/deBridge/Hyperliquid; no real funds moved).
+
+## Button confirmations 2026-12-25
+All typed confirmations removed. Every gated action now confirms via
+inline buttons: ✅ Confirm LIVE, ✅ Generate wallet, ✅ I understand /
+✅ Show seed (export), ✅ Confirm trade, ✅ Confirm perp,
+✅ Confirm withdraw, ✅ Confirm bridge, ✅ Confirm order,
+✅ Confirm copy — each with ✖️ Cancel. Typing the old phrases no
+longer confirms (bot re-shows the buttons); stale/used confirm
+buttons refuse safely. Selftest 348/348.
