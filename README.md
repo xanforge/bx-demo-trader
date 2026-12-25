@@ -392,3 +392,15 @@ Optional: `BX_SOLANA_RPC_URLS` (paid RPC, comma-separated),
 `BX_PLATFORM_FEE_BPS` + `BX_FEE_ACCOUNT` (fee collection, off by
 default), `BX_SUPPORT_CONTACT`, `BX_KEEPALIVE_URL`,
 `BX_LAUNCH_LIVE=0` (launch execution gated off).
+
+## Completion pass 2026-12-25
+- Fees: malformed `BX_FEE_ACCOUNT` disables collection instead of
+  breaking quotes; health reports `fees:0|1`; referral share uses the
+  referrer's real tier. Collection turns on only when the operator
+  sets `BX_PLATFORM_FEE_BPS` + `BX_FEE_ACCOUNT` in Render env.
+- `/launch check` preflight lists every launch blocker; execution
+  still refuses without a verified venue route (no fake launches).
+- `/rename` gives the full BotFather rename sequence; username change
+  is owner-only, then set `BX_BOT_USERNAME` + redeploy.
+- Full status + owner-only list: `AUDIT-COMPLETION.md`.
+  Selftest 396/396 with cryptography installed.

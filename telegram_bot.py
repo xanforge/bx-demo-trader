@@ -7905,6 +7905,7 @@ def run_webhook(state):
                     + " gated=" + ",".join(
                         f"{f}:{'1' if gated_configured(f) else '0'}"
                         for f, _ in GATED_FEATURES)
+                    + f" fees:{1 if fees_configured() else 0}"
                     + f" perps={hl_network()}:"
                     + ("1" if hl_configured() else "0")
                     + f" uptime={int(time.time()) - BOT_STARTED}s"
@@ -8091,24 +8092,35 @@ def platform_fee_bps():
 
 def platform_fee_account():
     acct = os.environ.get("BX_FEE_ACCOUNT", "").strip()
-    return acct if acct and platform_fee_bps() else ""
+    if not acct or not platform_fee_bps():
+        return ""
+    # Must be a plausible Solana token-account address; a malformed
+    # value disables fee collection instead of breaking live quotes.
+    if not (32 <= len(acct) <= 44 and all(c in _B58 for c in acct)):
+        return ""
+    return acct
+
+
+def fees_configured():
+    return bool(platform_fee_bps() and platform_fee_account())
 
 
 def referral_share_pct(referrals):
     return 40 if referrals >= 50 else 30 if referrals >= 10 else 25
 
 
-def record_live_fee(u, usd):
+def record_live_fee(u, usd, state=None):
     """Ledger the platform fee + pending referral share for a live
     trade. Returns fee USD (0 when fees are off/unconfigured)."""
     bps = platform_fee_bps()
-    if not bps or not platform_fee_account() or not usd:
+    if not fees_configured() or not usd:
         return 0.0
     fee = round(float(usd) * bps / 10000, 6)
     u["platform_fees_usd"] = round(u.get("platform_fees_usd", 0) + fee, 6)
     ref = u.get("referred_by")
     if ref:
-        share = round(fee * referral_share_pct(0) / 100, 6)
+        ref_refs = (state.get(str(ref), {}) or {}).get("referrals", 0) if state else 0
+        share = round(fee * referral_share_pct(ref_refs) / 100, 6)
         pend = u.setdefault("referral_credit_pending", [])
         pend.append({"to": str(ref), "usd": share, "t": int(time.time())})
     return fee
@@ -8129,8 +8141,9 @@ def fees_view(u, chat_id):
             f"Platform fee: {bps / 100:g}% "
             + ("(collected via Jupiter platform fee on live spot)"
                if platform_fee_account() else
-               "(off — set BX_PLATFORM_FEE_BPS + BX_FEE_ACCOUNT "
-               "server-side to enable; demo fees are simulated gas)")
+               "(off — operator: set BX_PLATFORM_FEE_BPS (e.g. 50 = 0.5%) "
+               "+ BX_FEE_ACCOUNT (Jupiter fee token account) in "
+               "Render env, redeploy; demo fees are simulated gas)")
             + f"\nYour live platform fees paid (ledger): "
               f"${u.get('platform_fees_usd', 0):,.4f}\n"
               f"Referral link: {bot_link(f'?start=ref_{chat_id}')}\n"
@@ -9116,7 +9129,8 @@ def handle_improvements(state, chat_id, cmd, args, raw_text):
                 "and button confirm. Known limits: master-key loss "
                 "= wallet loss (back it up), perps mainnet capped, "
                 "referral ledger is manual payout, launch execution "
-                "gated. Full notes in repo AUDIT-2026-12-25.md."), MAIN_KB
+                "gated, fees collect only when operator fee "
+                "account is set. Full notes: AUDIT-COMPLETION.md."), MAIN_KB
     if cmd == "/keybackup":
         if not is_admin(u.get("user_id")):
             return "⛔ Admin only.", MAIN_KB
@@ -9131,11 +9145,15 @@ def handle_improvements(state, chat_id, cmd, args, raw_text):
                   "wallets unrecoverable; exported seeds still work "
                   "in Phantom/Solflare."), MAIN_KB
     if cmd == "/rename":
-        return (f"✏️ Bot username is @{bot_username()}. Telegram "
-                "usernames change only in @BotFather (/setusername or "
-                "a new bot). After renaming, set BX_BOT_USERNAME "
-                "server-side and referral/card links update "
-                "automatically."), MAIN_KB
+        return (f"✏️ Bot username is @{bot_username()}. Rename steps "
+                "(owner only, ~1 min): 1) open @BotFather 2) "
+                "/setusername 3) pick this bot 4) send the new "
+                "username (must end in bot, e.g. bxtrader_bot — "
+                "availability is BotFather's call) 5) set "
+                "BX_BOT_USERNAME=<new> in Render env + redeploy; "
+                "referral/card links then update automatically. "
+                "Display name/description/about are already BX "
+                "Trader; avatar via BotFather /setuserpic."), MAIN_KB
     return None
 
 
@@ -9160,6 +9178,24 @@ def launch_view(u, args):
             "website": draft.get("website", "")}
         return ("\x00EXPORT:bx-launch-metadata.json\x00"
                 + json.dumps(meta, indent=1)), MAIN_KB
+    if args and args[0].lower() == "check":
+        problems = []
+        if not draft.get("name"): problems.append("name missing")
+        sym = draft.get("symbol", "")
+        if not sym or len(sym) > 10 or not sym.isalnum():
+            problems.append("symbol must be 1-10 letters/numbers")
+        if not draft.get("description"): problems.append("description missing")
+        img = draft.get("image", "")
+        if img and not img.startswith("https://"):
+            problems.append("image must be an https URL")
+        if mode_of(u) != "live": problems.append("not in live mode")
+        if not u.get("wallet"): problems.append("no generated wallet")
+        if os.environ.get("BX_LAUNCH_LIVE", "").strip() != "1":
+            problems.append("BX_LAUNCH_LIVE off (operator gate)")
+        return ("🚀 Launch preflight: " + ("READY (execution still "
+                "needs verified venue route + button confirm + SOL "
+                "for fees)" if not problems else
+                "not ready — " + "; ".join(problems))), MAIN_KB
     if args and args[0].lower() == "create":
         if os.environ.get("BX_LAUNCH_LIVE", "").strip() != "1":
             return ("🔒 Token launch execution is gated "
@@ -9175,7 +9211,7 @@ def launch_view(u, args):
                or "Empty draft.")
             + "\n/launch set name <name> · set symbol <SYM> · set "
               "description <text> · set image <url>\n"
-              "/launch export — metadata JSON for pump.fun\n"
+              "/launch export — metadata JSON for pump.fun · /launch check — preflight\n"
               "/launch create — gated execution (off by default)"), MAIN_KB
 
 
@@ -11198,6 +11234,42 @@ def selftest():
                 os.environ.pop(_k, None)
             else:
                 os.environ[_k] = _v
+
+    # Completion pack: fees validation, launch preflight, rename steps
+    _saved_fee = {k: os.environ.get(k) for k in
+                  ("BX_PLATFORM_FEE_BPS", "BX_FEE_ACCOUNT")}
+    try:
+        os.environ["BX_PLATFORM_FEE_BPS"] = "50"
+        os.environ["BX_FEE_ACCOUNT"] = "not a valid account!!"
+        check("malformed fee account disables collection",
+              not fees_configured() and platform_fee_account() == "")
+        os.environ["BX_FEE_ACCOUNT"] = "11111111111111111111111111111111"
+        check("valid fee config enables collection flag",
+              fees_configured() and platform_fee_bps() == 50)
+        _fu = {"referred_by": "7", "platform_fees_usd": 0}
+        _fst = {"7": {"referrals": 60}}
+        _fee = record_live_fee(_fu, 100.0, _fst)
+        check("referral share uses referrer tier (40% at 50+)",
+              abs(_fee - 0.5) < 1e-9 and _fu["referral_credit_pending"]
+              and abs(_fu["referral_credit_pending"][0]["usd"] - 0.2) < 1e-9)
+    finally:
+        for _k, _v in _saved_fee.items():
+            if _v is None: os.environ.pop(_k, None)
+            else: os.environ[_k] = _v
+    _lu = user(state, 4242)
+    t, _ = launch_view(_lu, ["check"])
+    check("launch preflight lists blockers",
+          "not ready" in t and "name missing" in t)
+    launch_view(_lu, ["set", "name", "Test Coin"])
+    launch_view(_lu, ["set", "symbol", "TEST"])
+    launch_view(_lu, ["set", "description", "A test"])
+    t, _ = launch_view(_lu, ["check"])
+    check("launch preflight clears draft blockers",
+          "name missing" not in t and "symbol" not in t)
+    t, _ = handle(state, chat, "/rename")
+    check("rename gives BotFather steps", "/setusername" in t
+          and "BX_BOT_USERNAME" in t)
+
 
     failed = [n for n, ok in checks if not ok]
     print(f"\n{len(checks) - len(failed)}/{len(checks)} checks passed")
