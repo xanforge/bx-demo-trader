@@ -4,6 +4,33 @@
 
 Trojan/Maestro-style multi-chain trading bot with two modes: **🟢 Demo** (default, paper trading) and **🔴 Live** (✅ Confirm LIVE button + generated/imported encrypted wallet + ✅ Confirm button per trade; never paste keys/seed phrases in chat — import uses a one-time secure HTTPS page, export is ephemeral auto-delete). **Live is configured**: Solana spot via Jupiter, Hyperliquid perps **mainnet** (capped $100 notional / 5x isolated), withdraw, bridge, multi-wallet, live limit/DCA/copy/sniper/anti-rug — all env-gated, capped and button-confirmed, with no fake fills. Demo trades are clearly labelled paper. Prices/intel from DexScreener, rug data from RugCheck/GoPlus. Health: https://bx-trader.onrender.com/health
 
+## Upgrade 2026-12-26 — book labelling, onboarding, duplicate taps
+- **Demo book is never labelled as live money.** Balance, Positions,
+  Journal, Risk Desk, Review, Size and Portfolio always show the demo
+  (paper) book; in live mode their headers now say so explicitly
+  ("🟢 DEMO book (paper) · 🔴 LIVE mode — live funds sit in /wallet")
+  instead of a bare 🔴 LIVE header. Positions sell buttons in live
+  mode are labelled 🔴 LIVE with a warning that they sell wallet
+  holdings (quote + ✅ Confirm), not the demo position on the card.
+  The Mini App mirrors this: "Demo book (paper)" title, live-mode
+  note that the numbers are not the wallet, 🔴 LIVE sell labels.
+- **/start + Menu are now a status screen**, not the full help wall:
+  mode, demo cash/equity, open positions, amount/trade, ladder, and a
+  3-step onboarding for a fresh book. `/help` keeps the full list.
+- **Duplicate-tap guard:** the same Buy/Sell/top-up button re-tapped
+  within 2.5s is ignored with an explanation instead of executing
+  twice. Different buttons and later taps are unaffected.
+- **Positions summary:** open count, total value, total unrealized
+  PnL, demo cash, stale-price disclosure, "+N more" when over 8
+  positions; empty state offers Trending/New-pairs scan buttons.
+- **Mini App:** positions header shows total value + PnL; demo buy
+  note shows the clip as % of demo cash and warns when it exceeds
+  cash; taps during an in-flight action get feedback instead of
+  being silently dropped.
+- Selftest 472/472 with `cryptography` installed (411/413 without it
+  locally — the 2 known fail-closed crypto checks); unit tests in
+  `tests/` 16/16. No caps changed, no real trade exercised.
+
 ## Telegram Mini App
 `miniapp.html` + `/api/app` on the same Render service (`GET /app`).
 Auth is Telegram WebApp `initData` HMAC validation against the bot token;
@@ -367,7 +394,7 @@ Selftest 349/349.
   `/cardtheme dark|light|neon|gold` · `/support` `/terms` ·
   `/health` uptime · `/launch` draft + metadata export (execution
   gated) · `/backup` JSON + send file back to restore ·
-  rate limits (`BX_RATE_PER_MIN`) · admin `/keybackup` fingerprint.
+  rate limits (`BX_RATE_PER_MIN`).
 - Audit notes: `AUDIT-2026-12-25.md`. Selftest 366/366 with
   cryptography installed.
 
@@ -416,8 +443,7 @@ mocked RPC/Jupiter; no real funds moved).
 `/rpc` `/health` · `/language en|es|fr|pt|ha|yo|ig` ·
 `/cardtheme dark|light|neon|gold` · `/support` `/terms` `/privacy` ·
 `/launch set|export|create` · `/backup` (send the file back to
-restore) · `/mode demo|live` · `/hub` full menu · admin `/admin`,
-`/keybackup`.
+restore) · `/mode demo|live` · `/hub` full menu.
 
 ## Server env (Render blueprint, render.yaml)
 Live gates: `BX_LIVE_EXECUTION`, `BX_WALLET_MASTER_KEY` (generated,
@@ -438,23 +464,20 @@ default), `BX_SUPPORT_CONTACT`, `BX_KEEPALIVE_URL`,
   sets `BX_FEE_WALLET` in Render env (bot derives its wSOL ATA; wrap a little SOL once to initialize it) or explicit `BX_FEE_ACCOUNT`.
 - `/launch check` preflight lists every launch blocker; execution
   still refuses without a verified venue route (no fake launches).
-- `/rename` gives the full BotFather rename sequence; username change
-  is owner-only, then set `BX_BOT_USERNAME` + redeploy.
-- Full status + owner-only list: `AUDIT-COMPLETION.md`.
+- `/rename` gives the full BotFather rename sequence; username
+  changes happen in BotFather, then set `BX_BOT_USERNAME` + redeploy.
 
-## Owner steps pass 2026-12-25
+## Operator steps pass 2026-12-25
 - Fee rate preset in blueprint: `BX_PLATFORM_FEE_BPS=50` (0.5%).
   Collection still off (`fees:0`) until `BX_FEE_WALLET` (bot derives its wSOL ATA; wrap a little SOL once to initialize it) or explicit `BX_FEE_ACCOUNT` (a real
   Jupiter fee token account) is set in the Render dashboard —
   creating one needs a funded wallet, so it was not invented.
 - Rename: display name/description verified via Bot API as
-  "BX Trader — Multi-Chain Trading"; username change is BotFather
-  owner-only. `@bxtrader_bot` is taken; `@bx_trader_bot` and
-  `@bxtrading_bot` looked unregistered on 2026-12-25.
-- Master-key backup: on startup the bot sends the admin chat the
-  key fingerprint once per fingerprint (`/keybackup` repeats it).
-  Copying the key itself from Render into offline storage remains
-  the owner's step; the key is never shown in chat.
+  "BX Trader — Multi-Chain Trading"; the username stays
+  `@bxdemotrader_bot`.
+- Master-key backup: copy `BX_WALLET_MASTER_KEY` from the Render
+  dashboard into offline storage; losing it makes generated wallets
+  unrecoverable. The key is never shown in chat.
   Selftest 396/396 with cryptography installed.
 
 ## Reliability/perf pack 2026-12-25 (X-post audit)
@@ -466,7 +489,7 @@ default), `BX_SUPPORT_CONTACT`, `BX_KEEPALIVE_URL`,
   reduced-motion respect, double-tap-safe Mini App requests.
 - Secure: HSTS + Permissions-Policy + CSP frame-ancestors on every
   reply (existing: initData HMAC, webhook secret, rate limiting,
-  admin RBAC, server-side keys only).
+  server-side keys only).
 - Scalable/reliable: Telegram update dedup (webhook retries never
   re-execute), Mini App idempotency keys on mutating actions,
   per-host circuit breaker on external APIs (Telegram exempt),
@@ -474,4 +497,4 @@ default), `BX_SUPPORT_CONTACT`, `BX_KEEPALIVE_URL`,
   health endpoint. Full 32-item map: `AUDIT-2026-12-25-XPOSTS.md`.
 - Monetization lane (build/automation): platform fee preset 0.5%
   (`BX_PLATFORM_FEE_BPS=50`) + referral tiers already wired;
-  collection stays off until `BX_FEE_WALLET` is set (owner step).
+  collection stays off until `BX_FEE_WALLET` is set server-side.

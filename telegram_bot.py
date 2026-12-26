@@ -1154,9 +1154,11 @@ def journal_view(u):
     figure = fmt_pnl(summary["realized"], summary["realized_pct"],
                      summary["display"])
     if not summary["recent"]:
-        return ("🧾 Trade journal — no trades yet. Paste a CA to start; "
-                "your journal card is below."), MAIN_KB
-    return (f"🧾 Trade journal — realized PnL {figure} · "
+        return (f"🧾 Trade journal · {book_label(u)}\n"
+                "No trades yet. Paste a CA to start; your journal "
+                "card is below."), MAIN_KB
+    return (f"🧾 Trade journal · {book_label(u)}\n"
+            f"Realized PnL {figure} · "
             f"{summary['trades']} trades · win rate {summary['winrate']} "
             f"({summary['wins']}W/{summary['losses']}L) · "
             f"streak {summary['streak']} · {summary['open']} open\n"
@@ -1418,6 +1420,54 @@ def mode_of(u):
 
 def mode_label(u):
     return "🔴 LIVE" if mode_of(u) == "live" else "🟢 DEMO (paper)"
+
+
+def book_label(u):
+    """Label for the paper book (balance/positions/journal/risk).
+
+    Those screens always show the demo book, even in live mode, so
+    they must never carry a bare 🔴 LIVE header — that reads as real
+    money. In live mode say both things plainly."""
+    if mode_of(u) == "live":
+        return ("🟢 DEMO book (paper) · 🔴 LIVE mode — live funds "
+                "sit in /wallet, not in these numbers")
+    return "🟢 DEMO (paper)"
+
+
+def start_view(u):
+    """Compact /start + Menu: status first, 3-step onboarding for a
+    fresh book, full command list stays on /help."""
+    eq = equity(u)
+    n_pos = len(u.get("positions") or {})
+    fresh = not (u.get("history") or []) and not n_pos
+    lines = ["✦ BX Trader — multi-chain trading bot.",
+             f"{mode_label(u)} · demo cash ${u['cash']:,.2f} · "
+             f"demo equity ${eq:,.2f} · {n_pos} open position"
+             f"{'s' if n_pos != 1 else ''} · ${u['amount']:,.2f}/trade"]
+    if fresh:
+        lines += ["",
+                  "New here? Three steps:",
+                  "1️⃣ Paste any CA, token link, or $ticker — you get "
+                  "the intel card (price, liquidity, rug flags).",
+                  "2️⃣ Read the card: thin liquidity / top-10 over "
+                  "30% / mint or freeze authority = walk away.",
+                  "3️⃣ Tap a Buy button ($1/$5/$10/$25). Demo is "
+                  "paper money; the auto-sell ladder arms itself."]
+    else:
+        lines += ["Paste a CA / link / $ticker for a token card, "
+                  "or tap Positions / Risk Desk below."]
+    lines += ["",
+              "🪜 Auto-sell ladder: 50% @ 2x · 20% @ 5x · 15% @ 10x "
+              "· 10% @ 25x · 5% moonbag · stop-loss −50%.",
+              "⛓️ Solana, Ethereum, Base, BSC, Arbitrum, TON + every "
+              "chain DexScreener indexes.",
+              "📱 /app — Mini App (same book) · /scan — trending/new "
+              "pairs · /risk — Risk Desk · /mode — demo/live switch",
+              "❓ /help — full command list · /hub — all features",
+              "🔴 Live mode uses real funds and needs the ✅ Confirm "
+              "button per trade. Never send private keys or seed "
+              "phrases in chat."]
+    return "\n".join(lines)
 
 
 def live_missing():
@@ -2427,9 +2477,10 @@ def balance_text(u):
     in_pos = sum(p["qty"] * p.get("price", p["avg"]) for p in u["positions"].values())
     perp_val = sum(_perp_value(x) for x in u.get("perps", []))
     eq = u["cash"] + in_pos + perp_val
-    return (f"{mode_label(u)} · 💰 Equity ${eq:,.2f} (started ${u['start']:,.2f}, "
+    return (f"{book_label(u)}\n"
+            f"💰 Demo equity ${eq:,.2f} (started ${u['start']:,.2f}, "
             f"PnL ${eq - u['start']:+,.2f})\n"
-            f"Cash ${u['cash']:,.2f} · In positions ${in_pos:,.2f}\n"
+            f"Demo cash ${u['cash']:,.2f} · In positions ${in_pos:,.2f}\n"
             f"Realized ${u['realized']:+,.2f} · Fees paid ${u['fees']:,.4f}\n"
             + (f"Perps {len(u.get('perps', []))} open · value "
                f"${perp_val:,.2f}\n" if u.get("perps") else "")
@@ -2942,20 +2993,41 @@ def handle_admin(state, user_id, args, raw_text=""):
 
 
 def positions_view(u):
-    """Returns (text, keyboard with per-position sell buttons)."""
+    """Returns (text, keyboard with per-position sell buttons).
+
+    Positions shown are the demo book. In live mode the sell buttons
+    act on live wallet holdings instead, so the header says so."""
+    live = mode_of(u) == "live"
     if not u["positions"]:
-        return (f"{mode_label(u)} — no open positions. Paste a CA or "
-                "/buy <CA> to start."), MAIN_KB
+        return (f"📊 Positions · {book_label(u)}\n"
+                "No open demo positions. Paste a CA, or scan "
+                "trending pairs to find one."), kb([
+                    [("🔥 Trending", "scan:trending"),
+                     ("🆕 New pairs", "scan:new")],
+                    [("🧭 Hub", "m:hub"), ("⬅️ Menu", "m:menu")]])
     lines, rows = [], []
-    for key, pos in list(u["positions"].items())[:8]:
+    total_val = total_cost = 0.0
+    stale = 0
+    ranked = []
+    for key, pos in u["positions"].items():
         try:
             p = best_pair(pos["ca"], chain=pos["chain"])
-            if p:
-                pos["price"] = float(p["priceUsd"])
+            price = float(p["priceUsd"]) if p else 0
+            if _finite(price) and price > 0:
+                pos["price"] = price
+            else:
+                stale += 1
         except Exception:
-            pass
-        mult = pos["price"] / pos["avg"]
-        val = pos["qty"] * pos["price"]
+            stale += 1
+        ranked.append((key, pos))
+    for key, pos in ranked:
+        total_val += pos["qty"] * pos.get("price", pos["avg"])
+        total_cost += pos["avg"] * pos["qty"]
+    for key, pos in ranked[:8]:
+        avg = pos["avg"] if _finite(pos.get("avg")) and pos["avg"] > 0 else 0
+        price = pos.get("price", avg)
+        mult = price / avg if avg else 0
+        val = pos["qty"] * price
         ladder = "".join(f"TP{i}✓ " for i in (1, 2, 3, 4) if pos.get(f"tp{i}")).strip()
         rung = _next_rung(u, pos)
         rung_txt = (f" · next TP{rung[0]} {rung[1]:g}x "
@@ -2972,13 +3044,28 @@ def positions_view(u):
             u.setdefault("cb_refs", {})[key] = key
             k = "#" + str(abs(hash(key)) % 10**8)
             u["cb_refs"][k] = key
-        rows.append([(f"🔴 ${pos['sym']} 25%", f"sell:25:{k}"),
+        sell_lbl = "🔴 LIVE" if live else "🔴"
+        rows.append([(f"{sell_lbl} ${pos['sym']} 25%", f"sell:25:{k}"),
                      ("50%", f"sell:50:{k}"),
                      ("100%", f"sell:100:{k}"),
                      ("📸 PnL", f"pnl:{k}")])
+    if len(ranked) > 8:
+        lines.append(f"+{len(ranked) - 8} more demo position(s) not "
+                     "shown — totals above cover all of them.")
+    if stale:
+        lines.append(f"⚠️ {stale} price(s) on last-known value "
+                     "(feed unreachable) — tap Refresh.")
     rows.append([("📸 PnL cards (all + total)", "m:pnl"),
                  ("🔄 Refresh", "m:positions"), ("⬅️ Menu", "m:menu")])
-    return f"📊 Positions · {mode_label(u)}\n" + "\n".join(lines), kb(rows)
+    head = (f"📊 Positions · {book_label(u)}\n"
+            f"{len(ranked)} open · value ${total_val:,.2f} · "
+            f"unrealized ${total_val - total_cost:+,.2f} · "
+            f"demo cash ${u['cash']:,.2f}")
+    if live:
+        head += ("\n⚠️ Sell buttons below are 🔴 LIVE sells of your "
+                 "wallet holdings (quote + ✅ Confirm first), not "
+                 "demo sells. /mode demo for paper sells.")
+    return head + "\n" + "\n".join(lines), kb(rows)
 
 
 # ---------- Risk Desk: /risk + /review + /size ----------
@@ -3029,13 +3116,15 @@ def risk_view(u):
     deployed = sum(v for v, _ in rows)
     eq = u["cash"] + deployed
     unreal = sum(v - p["avg"] * p["qty"] for v, p in rows)
-    head = (f"🛡️ Risk Desk · {mode_label(u)} — equity ${eq:,.2f} · cash ${u['cash']:,.2f} "
+    head = (f"🛡️ Risk Desk · {book_label(u)}\n"
+            f"Demo equity ${eq:,.2f} · demo cash ${u['cash']:,.2f} "
             f"({u['cash'] / eq * 100:.0f}%) · deployed ${deployed:,.2f} "
             f"({deployed / eq * 100:.0f}%)\n"
             f"Open {len(rows)} · unrealized ${unreal:+,.2f} · "
             f"realized ${u['realized']:+,.2f} · ladder {ladder_text(s)}"
             if eq > 0 else
-            "🛡️ Risk Desk — equity $0.00. /addbalance to top up demo.")
+            "🛡️ Risk Desk · " + book_label(u) + "\nDemo equity $0.00. "
+            "/addbalance to top up demo.")
     if not rows:
         return (head + "\nNo open risk. Size the next clip by risk, not "
                 "by feel: /size 2 = risk 2% of equity to the stop-loss."
@@ -3058,7 +3147,7 @@ def risk_view(u):
     elif largest > 35 or deployed / eq > 0.7 or sl_loss / eq > 0.25:
         verdict = "🟠 Elevated — trim or let the ladder bank before adding."
     else:
-        verdict = "🟢 Balanced for a demo book — keep clips sized."
+        verdict = "🟢 Balanced — keep clips sized."
     lines = [head, verdict,
              f"Largest ${rows[0][1]['sym']} {largest:.0f}% of equity · "
              f"top chain {chain_name(top_chain)} "
@@ -3093,7 +3182,8 @@ def risk_view(u):
         lines.append(f"⚠️ {stale} price(s) on last-known value (feed "
                      "unreachable) — tap Refresh risk.")
     lines.append("/size 2 sizes a clip to 2% equity risk · /review grades "
-                 "closed trades. Paper only.")
+                 "closed trades. Demo book (paper) only — live risk "
+                 "sits in /wallet + /exits.")
     return "\n".join(lines), RISK_KB
 
 
@@ -3165,7 +3255,8 @@ def review_view(u):
         f"By chain: {chain_txt}",
         f"Fees ${u['fees']:,.2f} ({fee_drag:.1f}% of gross win+loss movement)",
         f"🧭 {coach}",
-        "Paper only — /risk for the open book, /export for the CSV.",
+        "Demo book (paper) only — /risk for the open book, /export "
+        "for the CSV.",
     ]
     return "\n".join(lines), RISK_KB
 
@@ -3197,8 +3288,8 @@ def size_view(u, risk_pct=2.0):
         f"Clip table: {table}",
         f"If TP1 ({s.get('tp1_mult', 0):g}x) fills on that clip: "
         f"≈${tp1_profit:+,.2f} banked on the TP1 slice (before fees/impact).",
-        f"Current amount/trade ${u['amount']:,.2f}. Paper only — "
-        "/size 1 · /size 2 · /size 5.",
+        f"Current amount/trade ${u['amount']:,.2f}. Demo book "
+        "(paper) sizing — /size 1 · /size 2 · /size 5.",
     ]
     kb_rows = [[(f"🎯 Set amount ${capped:,.2f}", f"amt:{capped:.2f}"),
                 ("🛡️ Risk Desk", "m:risk")],
@@ -6102,7 +6193,7 @@ def hub_route(state, chat_id, u, feature):
     if feature == "portfolio":
         unreal = sum(p["qty"] * p.get("price", p["avg"]) - p["avg"] * p["qty"]
                       for p in u["positions"].values())
-        return (f"💼 Portfolio · {mode_label(u)}\n" + balance_text(u)
+        return (f"💼 Portfolio\n" + balance_text(u)
                 + f"\nOpen positions {len(u['positions'])} · unrealized "
                   f"${unreal:+,.2f} · orders {len(u['orders'])} · "
                   f"watchlist {len(u['watchlist'])}\n"
@@ -6478,7 +6569,9 @@ def _handle_inner(state, chat_id, text, name=None, user_id=None, username=None):
                 u["referred_by"] = ref
                 user(state, ref)["referrals"] = user(state, ref).get("referrals", 0) + 1
         extra = "\n🛠️ /admin — dashboard" if is_admin(user_id) else ""
-        return HELP + "\n/features — all 40 features" + extra, MAIN_KB
+        if cmd == "/help":
+            return HELP + "\n/features — all 40 features" + extra, MAIN_KB
+        return start_view(u) + extra, MAIN_KB
     if cmd == "/chains":
         return chains_text(), MAIN_KB
     if cmd in ("/hub", "/trojan"):
@@ -6844,11 +6937,26 @@ def _handle_callback_inner(state, chat_id, data, user_id=None, username=None):
     u["_chat_id"] = chat_id
     MAIN_KB = main_kb(u)  # live mode hides demo-only buttons
     _touch(u, user_id, username)
+    if data.startswith(("buy:", "sell:", "baladd:", "bal:")) \
+            and data != "baladd:custom":
+        # Double-tap guard: the same money button re-tapped within
+        # 2.5s is almost always an accidental double tap (or a
+        # Telegram retry), not a second deliberate trade/top-up.
+        _now = time.time()
+        _last = u.get("_last_money_tap") or {}
+        if _last.get("data") == data and _now - _last.get("t", 0) < 2.5:
+            return ("⏳ Duplicate tap ignored — that action just "
+                    "ran. Check /positions or /balance; tap again "
+                    "in a few seconds if you really mean a second "
+                    "one."), MAIN_KB
+        u["_last_money_tap"] = {"data": data, "t": _now}
     if data.startswith("confirm:"):
         return confirm_action(u, chat_id, data[8:])
     if data.startswith("adm:"):
         return handle_admin(state, user_id, [data[4:]])
-    if data in ("m:menu", "m:help"):
+    if data == "m:menu":
+        return start_view(u), MAIN_KB
+    if data == "m:help":
         return HELP, MAIN_KB
     if data == "m:chains":
         return chains_text(), MAIN_KB
@@ -11184,11 +11292,11 @@ def selftest():
     check("/sell by bare EVM CA resolves position",
           "sold 100%" in t and eth_key not in u["positions"])
     t, k = handle(state, chat, "/balance")
-    check("/balance equity line", "Equity $" in t)
+    check("/balance equity line", "Demo equity $" in t and "DEMO (paper)" in t)
     t, k = handle(state, chat, "/journal")
     _jcard = u.get("pending_card", {})
     check("/journal summary text + graphic card queued",
-          "win rate" in t and "streak" in t and "realized PnL" in t
+          "win rate" in t and "streak" in t and "Realized PnL" in t
           and _jcard.get("kind") == "journal"
           and _jcard["summary"]["trades"] >= 4
           and any(r["side"] == "TP1" for r in _jcard["summary"]["recent"]))
@@ -11309,7 +11417,7 @@ def selftest():
     t, k = handle(state, chat, f"/voice buy $5 of {SOL}")
     check("/voice text buy", "DEMO (paper) — bought" in t)
     t, k = handle(state, chat, "show balance")
-    check("plain voice-text balance", "Equity" in t)
+    check("plain voice-text balance", "Demo equity" in t)
     check("rug/lore/narrative helpers",
           rug_score(fake_pair(SOL))[0] >= 0 and lore_score(fake_pair(SOL)) > 0
           and narrative_tags("PEPE", "Pepe frog"))
@@ -11757,7 +11865,8 @@ def selftest():
           "gated" in t and "BX_DCA_LIVE=1" in t
           and not _u5["orders"] and not _u5.get("live_orders"))
     t, k = handle(_st5, _chat5, "/balance")
-    check("balance labelled LIVE in live mode", t.startswith("🔴 LIVE"))
+    check("balance in live mode labels demo book (not live money)",
+          "DEMO book (paper)" in t and "LIVE mode" in t)
     t, k = handle(_st5, _chat5, "/positions")
     check("positions labelled LIVE in live mode", "🔴 LIVE" in t)
     _key = "ab" * 32
@@ -13259,6 +13368,57 @@ def selftest():
                   for row in _wk["inline_keyboard"] for b in row)
               and _with_back_button(_wk)["inline_keyboard"][0][0][
                   "callback_data"] == "nav:back")
+        # 2026-12-26 upgrade: book labelling / start / dup-tap guard
+        _bu = fresh_user()
+        _bu["mode"] = "live"
+        check("live mode: balance labels demo book, not live money",
+              "DEMO book (paper)" in balance_text(_bu)
+              and "live funds" in balance_text(_bu)
+              and "Demo equity" in balance_text(_bu))
+        _pt, _pk = positions_view(_bu)
+        check("live mode: empty positions labelled + scan buttons",
+              "DEMO book (paper)" in _pt
+              and any(b.get("callback_data") == "scan:trending"
+                      for row in _pk["inline_keyboard"] for b in row))
+        _bu["positions"]["solana:X"] = {
+            "sym": "X", "chain": "solana", "ca": SOL, "qty": 10.0,
+            "avg": 1.0, "price": 2.0, "orig": 10.0}
+        _pt, _pk = positions_view(_bu)
+        check("live mode: positions summary + LIVE sell warning",
+              "1 open" in _pt and "unrealized $" in _pt
+              and "LIVE sells of your" in _pt
+              and any("LIVE" in b["text"]
+                      for row in _pk["inline_keyboard"] for b in row))
+        _rt, _rk = risk_view(_bu)
+        check("live mode: risk desk labels demo book",
+              "DEMO book (paper)" in _rt and "Demo equity" in _rt)
+        _st = {}
+        _t1, _k1 = handle(_st, 555001, "/start")
+        check("/start fresh: onboarding steps, not help wall",
+              "Three steps" in _t1 and "Arbitrum" in _t1
+              and "/help" in _t1 and len(_t1) < len(HELP) // 2)
+        _t2, _k2 = handle(_st, 555001, "/help")
+        check("/help still full command list",
+              "/exits arm" in _t2 and len(_t2) > len(_t1))
+        _t3, _k3 = handle_callback(_st, 555001, "m:menu")
+        check("Menu button = compact start view",
+              "BX Trader" in _t3 and "Three steps" in _t3)
+        _cash0 = user(_st, 555001)["cash"]
+        handle_callback(_st, 555001, "baladd:25")
+        _dt, _dk = handle_callback(_st, 555001, "baladd:25")
+        check("duplicate baladd tap ignored within 2.5s",
+              "Duplicate tap ignored" in _dt
+              and user(_st, 555001)["cash"] == _cash0 + 25)
+        user(_st, 555001)["_last_money_tap"] = {
+            "data": "baladd:25", "t": time.time() - 10}
+        handle_callback(_st, 555001, "baladd:25")
+        check("same button after guard window works again",
+              user(_st, 555001)["cash"] == _cash0 + 50)
+        check("miniapp labels demo book + live sell clarity",
+              "Demo book (paper)" in miniapp_html()
+              and "LIVE sell" in miniapp_html()
+              and "of your" in miniapp_html()
+              and "demo cash" in miniapp_html())
     finally:
         globals()["TOKEN"] = _saved_token
 

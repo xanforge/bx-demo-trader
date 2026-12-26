@@ -93,7 +93,7 @@ a{color:var(--blue);text-decoration:none}
   <div id="authWarn" class="warn mid" style="display:none">Open this app inside Telegram (bot menu button or /app) to load your BX book. Trending below is public preview only — no trading outside Telegram.</div>
 
   <section class="card" id="sec-portfolio">
-    <h2><span>Portfolio</span><button class="ghost" id="refreshBtn" style="padding:4px 10px;font-size:12px">↻ Refresh</button></h2>
+    <h2><span id="bookTitle">Demo book (paper)</span><button class="ghost" id="refreshBtn" style="padding:4px 10px;font-size:12px">↻ Refresh</button></h2>
     <div class="equity mono" id="equity">–</div>
     <div class="small" id="equitySub">Loading your book…</div>
     <div class="grid3">
@@ -140,7 +140,7 @@ a{color:var(--blue);text-decoration:none}
   </section>
 
   <section class="card" id="sec-positions">
-    <h2>Open positions <span class="mut" id="posCount" style="text-transform:none;letter-spacing:0"></span></h2>
+    <h2>Open demo positions <span class="mut" id="posCount" style="text-transform:none;letter-spacing:0"></span></h2>
     <div class="row" style="margin-bottom:10px"><select id="posSort"><option value="value">Sort: value</option><option value="mult">Sort: multiple</option><option value="pnl">Sort: PnL</option></select></div>
     <div id="positions"><div class="small">Loading…</div></div>
   </section>
@@ -259,7 +259,7 @@ function resultBox(text, kind){
   $("tradeResult").innerHTML = text ? `<div class="warn ${kind||"good"}">${esc(text)}</div>` : "";
 }
 async function guard(fn){
-  if (busy) return; busy = true;
+  if (busy) { toast("⏳ Working on the last tap…"); return; } busy = true;
   try { await fn(); } catch(e){ toast("⚠️ " + e.message); haptic("error"); }
   finally { busy = false; }
 }
@@ -271,7 +271,8 @@ function renderState(){
   badge.textContent = live ? "🔴 LIVE — tap for demo" : "🟢 DEMO — tap for live";
   badge.className = "badge " + (live ? "live" : "demo");
   $("equity").textContent = fmt$(S.equity);
-  $("equitySub").innerHTML = (live ? "🔴 LIVE mode — real funds on confirmed trades. " : "🟢 Demo (paper) — no real funds. ")
+  $("bookTitle").textContent = live ? "Demo book (paper) · 🔴 LIVE mode" : "Demo book (paper)";
+  $("equitySub").innerHTML = (live ? "🔴 LIVE mode: confirmed trades use real wallet funds — the numbers below are still your demo (paper) book, not your wallet. " : "🟢 Demo (paper) — no real funds. ")
     + `Started ${fmt$(S.start)} · PnL <b class="${cls(S.equity - S.start)}">${fmt$(S.equity - S.start)}</b> · ladder ${esc(S.ladder)}`;
   $("cash").textContent = fmt$(S.cash);
   $("inPos").textContent = fmt$(S.in_positions);
@@ -291,7 +292,8 @@ function renderState(){
     .map(([k,v]) => `${v ? "✅" : "⛔"} ${k}`).join(" · ")
     + ` · perps ${S.perps_network}${S.perps_configured ? " ✅" : " ⛔"}`;
   const poss = S.positions || [];
-  $("posCount").textContent = poss.length ? poss.length + " open" : "";
+  const _pv = poss.reduce((a,p)=>a+(p.value||0),0), _pp = poss.reduce((a,p)=>a+(p.pnl||0),0);
+  $("posCount").textContent = poss.length ? poss.length + " open · " + fmt$(_pv) + " · PnL " + fmt$(_pp) : "";
   const sortKey = ($("posSort")||{}).value || "value";
   const sortedPoss = [...poss].sort((a,b) => (b[sortKey]||0) - (a[sortKey]||0));
   $("positions").innerHTML = poss.length ? sortedPoss.map(p => `
@@ -302,9 +304,9 @@ function renderState(){
       <div class="bar"><i style="width:${Math.min(100, p.mult/5*100)}%"></i></div>
       <div class="rules"><span>🛑 SL 0.50x</span><b class="${p.tp1?"done":""}">🎯 50% @ 2x</b><b class="${p.tp2?"done":""}">🎯 20% @ 5x</b><b class="${p.tp3?"done":""}">🎯 15% @ 10x</b><b class="${p.tp4?"done":""}">🎯 10% @ 25x</b><span>🚀 5% moonbag</span></div>
       <div class="row" style="margin-top:11px">
-        <button data-sell="25" data-ca="${esc(p.ca)}" data-chain="${esc(p.chain)}">Sell 25%</button>
-        <button data-sell="50" data-ca="${esc(p.ca)}" data-chain="${esc(p.chain)}">Sell 50%</button>
-        <button data-sell="100" data-ca="${esc(p.ca)}" data-chain="${esc(p.chain)}" style="border-color:var(--red);color:var(--red)">Sell all</button>
+        <button data-sell="25" data-ca="${esc(p.ca)}" data-chain="${esc(p.chain)}">${live?"🔴 LIVE sell":"Sell"} 25%</button>
+        <button data-sell="50" data-ca="${esc(p.ca)}" data-chain="${esc(p.chain)}">${live?"🔴 LIVE sell":"Sell"} 50%</button>
+        <button data-sell="100" data-ca="${esc(p.ca)}" data-chain="${esc(p.chain)}" style="border-color:var(--red);color:var(--red)">${live?"🔴 LIVE sell all":"Sell all"}</button>
         <button class="ghost" data-load="${esc(p.ca)}" data-chain="${esc(p.chain)}">View</button>
       </div>
     </div>`).join("")
@@ -343,9 +345,12 @@ function renderBuyBtn(){
   const live = S && S.mode === "live";
   b.className = "buy" + (live ? " live" : "");
   b.textContent = `${live ? "🔴 LIVE BUY" : "BUY"} ${fmt$(amount)} of $${current.symbol}`;
+  const cash = S ? S.cash : 0;
   $("buyNote").textContent = live
     ? "Live Solana spot only: quote + dry-run first, then you confirm in this app before broadcast. Real funds."
-    : "Demo fill at live DexScreener price + simulated impact. Auto-sell ladder arms on entry.";
+    : "Demo fill at live DexScreener price + simulated impact. Auto-sell ladder arms on entry."
+      + (cash > 0 ? ` ${fmt$(amount)} is ${(amount/cash*100).toFixed(0)}% of your ${fmt$(cash)} demo cash.` : "")
+      + (amount > cash ? " ⚠️ More than your demo cash — add demo balance or lower the amount." : "");
 }
 async function loadState(){
   if (!initData) { $("equitySub").textContent = "Not signed in via Telegram."; return; }
@@ -431,7 +436,7 @@ function bindDynamic(){
   }));
   document.querySelectorAll("[data-sell]").forEach(el => el.onclick = () => guard(async () => {
     const live = S && S.mode === "live";
-    if (!(await confirmBox(`${live ? "🔴 LIVE sell" : "Sell"} ${el.dataset.sell}% of this position?`))) return;
+    if (!(await confirmBox(live ? `🔴 LIVE sell ${el.dataset.sell}% of your wallet holdings of this token?\n\nThe position card is your demo book; a live sell acts on real wallet funds and still needs the quote + confirm step.` : `Sell ${el.dataset.sell}% of this demo position?`))) return;
     const d = await api("sell", {ca: el.dataset.ca, chain: el.dataset.chain, pct: +el.dataset.sell});
     if (d.need_confirm) {
       resultBox(d.message, "mid");

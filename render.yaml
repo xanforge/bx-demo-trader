@@ -33,7 +33,7 @@ services:
         sync: false
       - key: UPSTASH_REDIS_REST_TOKEN
         sync: false
-      # Live execution enabled by owner direction 2026-12-25. Per-user
+      # Live execution enabled 2026-12-25. Per-user
       # CONFIRM LIVE + CONFIRM TRADE gates still apply; demo is default.
       - key: BX_LIVE_EXECUTION
         value: "1"
@@ -42,8 +42,8 @@ services:
       # bytes. Losing/rotating it makes generated wallets unrecoverable.
       - key: BX_WALLET_MASTER_KEY
         generateValue: true
-      # Live perps (Hyperliquid) MAINNET configured 2026-12-25 by
-      # owner direction. Double gate satisfied in blueprint; caps
+      # Live perps (Hyperliquid) MAINNET configured 2026-12-25.
+      # Double gate satisfied in blueprint; caps
       # stay $100 notional / 5x, isolated, button-confirm per order.
       # Fund HL address with mainnet USDC before first order.
       - key: BX_PERPS_LIVE
@@ -58,7 +58,7 @@ services:
         value: "5"
       - key: BX_SEED_EXPORT_TTL
         value: "60"
-      # All gated live features configured 2026-12-25 (owner direction).
+      # All gated live features configured 2026-12-25.
       # Each still needs live mode + generated wallet + typed confirm.
       - key: BX_WITHDRAW_LIVE
         value: "1"
@@ -97,7 +97,7 @@ services:
         value: "40"
       - key: BX_BOT_USERNAME
         value: "bxdemotrader_bot"
-      # Platform fee rate preset 0.5% (owner step 2026-12-25).
+      # Platform fee rate preset 0.5% (set 2026-12-25).
       # Collection stays OFF until BX_FEE_ACCOUNT is set in the
       # Render dashboard (Jupiter feeAccount must be a token
       # account for the output mint; never invent one):
