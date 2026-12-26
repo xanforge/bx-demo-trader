@@ -4,6 +4,40 @@
 
 Trojan/Maestro-style multi-chain trading bot with two modes: **🟢 Demo** (default, paper trading) and **🔴 Live** (✅ Confirm LIVE button + generated/imported encrypted wallet + ✅ Confirm button per trade; never paste keys/seed phrases in chat — import uses a one-time secure HTTPS page, export is ephemeral auto-delete). **Live is configured**: Solana spot via Jupiter, Hyperliquid perps **mainnet** (capped $100 notional / 5x isolated), withdraw, bridge, multi-wallet, live limit/DCA/copy/sniper/anti-rug — all env-gated, capped and button-confirmed, with no fake fills. Demo trades are clearly labelled paper. Prices/intel from DexScreener, rug data from RugCheck/GoPlus. Health: https://bx-trader.onrender.com/health
 
+## Upgrade 2026-12-26 (round 3) — Mini App paper/live separation + live balance
+- **DEMO | LIVE is a segmented control** in the sticky Mini App header
+  ("DEMO / Paper only" | "LIVE / Real funds"). Live mode adds a red
+  viewport frame, a paper banner on the book card ("Every number in
+  this card is paper only, not your wallet balance"), demoted
+  "Paper equity", paper-suffixed stats, a separate live-wallet box,
+  "Paper positions" with its own banner, and every live sell inside a
+  red "Live sell — real wallet funds" box (sells a % of the wallet
+  holding, not the paper quantity). "% of demo cash" sizing no longer
+  exists in live mode. Trade card shows price/mcap/liquidity/changes/
+  age/risk before BUY; the rest sits behind "More pair data".
+- **Live balance (read-only):** in live mode the wallet box now shows
+  the active wallet's SOL balance (real funds, SOL only — token
+  holdings not included, updated time shown). Server-side
+  `live_balance` in the Mini App state payload: public-address
+  `getBalance` only, one RPC endpoint, 4s timeout, no retries, 60s
+  cache (30s on failure), fail-soft to "unavailable". Demo mode never
+  fetches it. USD estimate uses the already-cached SOL price only.
+  No trading logic, caps, gates, fees or wallet handling changed.
+- **Accessibility:** clickable rows are real buttons, 44px targets,
+  aria-labels/live regions, labels associated, focus-visible,
+  emoji icon system removed in the Mini App and web demo.
+- **Web demo decision (2026-12-26): keep, do not merge or retire.**
+  `index.html` (https://bx-demo-trader.vercel.app) stays as the public
+  paper-only demo with the same PAPER labelling; the Telegram Mini
+  App is the primary surface (shared book, demo + live). Merging
+  would break existing public links and the web demo's standalone
+  settings/rug panel; retiring would remove the no-Telegram trial
+  path. Revisit only if the two surfaces drift in trading rules —
+  the sell ladder and paper labelling are kept in sync manually.
+- Tests: unit suite in `tests/` (incl.
+  `test_live_balance_2026_12_26.py`); selftest gains a live-balance
+  separation check. No real trade exercised.
+
 ## Upgrade 2026-12-26 (round 2) — restore hardening, alerts, watchlist
 - **Backup restore can no longer brick a book.** `/restore` validates
   and sanitizes the file before applying anything: malformed core

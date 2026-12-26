@@ -8953,6 +8953,60 @@ def _pair_payload(p):
     }
 
 
+_live_balance_cache = {}
+
+
+def live_balance_payload(u):
+    """Read-only live SOL balance for the Mini App wallet box.
+
+    Live mode + active wallet only; demo never fetches. Bounded so a
+    slow RPC cannot stall the app: one endpoint, 4s timeout, no
+    retries, 60s success cache / 30s failure cache per address,
+    fail-soft to {"sol": None, "error": "unavailable"}. SOL only —
+    token holdings and Hyperliquid USDC are not included, and the UI
+    says so. USD uses the already-cached SOL price only (never
+    triggers a price fetch); stale/absent price -> usd None.
+    No keys/seeds involved: public address + getBalance only."""
+    if mode_of(u) != "live":
+        return None
+    try:
+        wallets_map(u)
+        addr = str((u.get("wallet") or {}).get("address") or "")
+    except Exception:
+        return None
+    if not (32 <= len(addr) <= 44) or addr.startswith("0x") \
+            or not is_ca(addr):
+        return None
+    now = time.time()
+    hit = _live_balance_cache.get(addr)
+    if hit and now - hit[0] < hit[2]:
+        return hit[1]
+    try:
+        d = http_json(_rpc_urls()[0],
+                      {"jsonrpc": "2.0", "id": 1,
+                       "method": "getBalance",
+                       "params": [addr, {"commitment": "confirmed"}]},
+                      timeout=4, attempts=1)
+        lamports = int(((d or {}).get("result") or {}).get("value"))
+        if lamports < 0:
+            raise ValueError("negative balance")
+        sol = lamports / 1e9
+        usd = (sol * _sol["price"]
+               if _sol.get("price") and now - _sol.get("t", 0) < 300
+               else None)
+        result = {"sol": sol, "usd": usd, "as_of": int(now),
+                  "scope": "sol_only"}
+        ttl = 60
+    except Exception:
+        result = {"sol": None, "usd": None, "as_of": int(now),
+                  "scope": "sol_only", "error": "unavailable"}
+        ttl = 30
+    if len(_live_balance_cache) > 200:
+        _live_balance_cache.clear()
+    _live_balance_cache[addr] = (now, result, ttl)
+    return result
+
+
 def app_state_payload(u):
     """Public-safe snapshot of one user's book. No secrets, ever:
     wallet entries expose name + public address only."""
@@ -9033,6 +9087,7 @@ def app_state_payload(u):
         "slippage_pct": u.get("slippage_pct", 15),
         "journal": list(u.get("journal") or [])[:15],
         "wallets": wallets, "hl_address": hl_addr,
+        "live_balance": live_balance_payload(u),
         "live_configured": live_configured(),
         "gated": {f: gated_configured(f) for f, _ in GATED_FEATURES},
         "perps_network": hl_network(),
@@ -13676,10 +13731,17 @@ def selftest():
         check("same button after guard window works again",
               user(_st, 555001)["cash"] == _cash0 + 50)
         check("miniapp labels demo book + live sell clarity",
-              "Demo book (paper)" in miniapp_html()
-              and "LIVE sell" in miniapp_html()
-              and "of your" in miniapp_html()
+              "Paper equity" in miniapp_html()
+              and "Paper positions" in miniapp_html()
+              and "Live sell — real wallet funds" in miniapp_html()
+              and "not your wallet balance" in miniapp_html()
               and "demo cash" in miniapp_html())
+        _lb_u = fresh_user()
+        check("live balance: demo never fetches, payload separate",
+              live_balance_payload(_lb_u) is None
+              and app_state_payload(_lb_u)["live_balance"] is None
+              and "Live balance (real funds)" in miniapp_html()
+              and "token holdings not included" in miniapp_html())
         # Round 2 (2026-12-26): restore hardening / CSV / caps.
         _ru = fresh_user(); _ru["cash"] = 77.0
         check("restore rejects malformed core, book untouched",

@@ -4,11 +4,22 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>BX Trader — Memecoin Bot</title>
-<meta name="description" content="Multi-chain memecoin trading bot. No keys, no funds.">
+<meta name="description" content="BX Trader web demo: paper-trade memecoins at live prices. No keys, no real funds.">
 <style>
-:root{--bg:#0a0a0c;--card:#141418;--card2:#1b1b21;--line:#26262e;--txt:#f2f2f5;--mut:#9a9aa5;--grn:#22c55e;--red:#ef4444;--amb:#f59e0b;--acc:#a3e635;--blue:#38bdf8}
+:root{--bg:#0a0a0c;--card:#141418;--card2:#1b1b21;--line:#26262e;--txt:#f2f2f5;--mut:#a8a8b4;--grn:#22c55e;--red:#ef4444;--amb:#f59e0b;--acc:#a3e635;--blue:#38bdf8}
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 body{background:var(--bg);color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding-bottom:40px}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.skip{position:absolute;left:-9999px;top:0;background:var(--acc);color:#000;padding:12px 16px;font-weight:800;z-index:60;min-height:44px;display:inline-flex;align-items:center}
+.skip:focus{left:0}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.paperTag{display:inline-block;padding:2px 8px;border-radius:99px;border:1px solid var(--amb);color:var(--amb);font-size:10px;font-weight:900;letter-spacing:1px;vertical-align:2px}
+.equityLabel{font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:1px;margin-bottom:2px}
+.tokbtn{width:100%;background:none;border:none;border-bottom:1px solid var(--line);border-radius:0;text-align:left;font:inherit;color:inherit}
+.tok .mid{flex:1;min-width:0}
+.tok .nm,.tok .sm{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tok .rt{flex:none}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 header{position:sticky;top:0;z-index:10;background:rgba(10,10,12,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);padding:12px 16px;display:flex;align-items:center;gap:10px}
 .logo{width:36px;height:36px;border-radius:10px;background:#000;border:1px solid var(--acc);display:flex;align-items:center;justify-content:center;font-weight:900;color:var(--acc);font-size:15px}
@@ -17,7 +28,7 @@ header .sub{font-size:11px;color:var(--mut)}
 .badge{margin-left:auto;background:var(--amb);color:#000;font-weight:800;font-size:11px;padding:4px 9px;border-radius:99px;letter-spacing:.5px}
 main{max-width:760px;margin:0 auto;padding:14px 14px 0;display:flex;flex-direction:column;gap:14px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px}
-.card h2{font-size:13px;text-transform:uppercase;letter-spacing:1.2px;color:var(--mut);margin-bottom:12px;display:flex;justify-content:space-between;align-items:center}
+.card h2{font-size:13px;text-transform:uppercase;letter-spacing:1.2px;color:var(--mut);margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px 10px}
 .equity{font-size:38px;font-weight:900;letter-spacing:-.5px}
 .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-top:12px}
 .stat{background:var(--card2);border-radius:12px;padding:10px}
@@ -25,14 +36,15 @@ main{max-width:760px;margin:0 auto;padding:14px 14px 0;display:flex;flex-directi
 .stat .v{font-size:16px;font-weight:800;margin-top:3px}
 .pos{color:var(--grn)}.neg{color:var(--red)}.mut{color:var(--mut)}
 .row{display:flex;gap:8px;flex-wrap:wrap}
-button{border:1px solid var(--line);background:var(--card2);color:var(--txt);border-radius:10px;padding:9px 13px;font-size:14px;font-weight:700;cursor:pointer}
-button:active{transform:scale(.97)}
+button{border:1px solid var(--line);background:var(--card2);color:var(--txt);border-radius:10px;padding:9px 13px;font-size:14px;font-weight:700;cursor:pointer;min-height:44px}
 button.on{background:var(--acc);color:#000;border-color:var(--acc)}
 button.buy{background:var(--grn);color:#04150a;border:none;flex:1;padding:15px;font-size:17px;font-weight:900;border-radius:13px}
 button.sell{background:var(--red);color:#1a0505;border:none;flex:1;padding:15px;font-size:17px;font-weight:900;border-radius:13px}
 button.ghost{background:transparent}
-input,select{background:#0d0d10;border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:11px 12px;font-size:15px;width:100%}
-input:focus{outline:none;border-color:var(--acc)}
+input,select{background:#0d0d10;border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:11px 12px;font-size:15px;width:100%;min-height:44px}
+input:focus{border-color:var(--acc)}
+input[type=range]{min-height:44px}
+.switch{min-height:44px}
 label{font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.8px;display:block;margin:12px 0 6px}
 label:first-of-type{margin-top:0}
 .tok{display:flex;align-items:center;gap:11px;padding:11px 4px;border-bottom:1px solid var(--line);cursor:pointer}
@@ -64,38 +76,38 @@ label:first-of-type{margin-top:0}
 .tag.TP{background:rgba(163,230,53,.2);color:var(--acc)} .tag.SL{background:rgba(239,68,68,.3);color:#fca5a5}
 .switch{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:700;cursor:pointer}
 .switch input{width:auto;accent-color:var(--acc);transform:scale(1.4)}
-#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(80px);background:#1f2937;color:#fff;padding:13px 18px;border-radius:13px;font-weight:700;font-size:14px;z-index:50;transition:transform .25s;max-width:92vw;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.5)}
-#toast.show{transform:translateX(-50%) translateY(0)}
+#toast{visibility:hidden;position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));pointer-events:none;transform:translateX(-50%) translateY(80px);background:#1f2937;color:#fff;padding:13px 18px;border-radius:13px;font-weight:700;font-size:14px;z-index:50;transition:transform .25s;max-width:92vw;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+#toast.show{visibility:visible;transform:translateX(-50%) translateY(0)}
 .small{font-size:12px;color:var(--mut);line-height:1.55}
 a{color:var(--blue);text-decoration:none}
 canvas#spark{width:100%;height:64px;display:block;margin-top:10px}
-.live-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--grn);margin-right:5px;animation:pulse 1.6s infinite}
-@keyframes pulse{50%{opacity:.3}}
 @media(max-width:480px){.equity{font-size:32px}.grid3{grid-template-columns:1fr 1fr 1fr}.stat .v{font-size:14px}}
 </style>
 </head>
 <body>
+<a class="skip" href="#sec-portfolio">Skip to your demo book</a>
 <header>
-  <div class="logo">BX</div>
-  <div><h1>BX Trader</h1><div class="sub">Multi-chain trading bot — web demo mode</div></div>
-  <span class="badge">DEMO MODE</span>
+  <div class="logo" aria-hidden="true">BX</div>
+  <div><h1>BX Trader</h1><div class="sub">Web demo — paper trading only</div></div>
+  <span class="badge">DEMO · PAPER</span>
 </header>
 <main>
 
   <!-- PORTFOLIO -->
-  <section class="card">
-    <h2><span><span class="live-dot"></span>Portfolio</span><span class="mut" id="solPrice" style="text-transform:none;letter-spacing:0"></span></h2>
+  <section class="card" id="sec-portfolio">
+    <h2><span>Demo book <span class="paperTag">PAPER</span></span><span class="mut" id="solPrice" style="text-transform:none;letter-spacing:0"></span></h2>
+    <div class="equityLabel">Paper equity</div>
     <div class="equity mono" id="equity">$0.00</div>
     <div class="small" id="equitySub"></div>
     <div class="grid3">
-      <div class="stat"><div class="k">Cash</div><div class="v mono" id="cash">–</div></div>
-      <div class="stat"><div class="k">In positions</div><div class="v mono" id="inPos">–</div></div>
-      <div class="stat"><div class="k">Realized PnL</div><div class="v mono" id="realized">–</div></div>
-      <div class="stat"><div class="k">Unrealized</div><div class="v mono" id="unrealized">–</div></div>
+      <div class="stat"><div class="k">Cash · paper</div><div class="v mono" id="cash">–</div></div>
+      <div class="stat"><div class="k">Positions · paper</div><div class="v mono" id="inPos">–</div></div>
+      <div class="stat"><div class="k">Realized · paper</div><div class="v mono" id="realized">–</div></div>
+      <div class="stat"><div class="k">Unrealized · paper</div><div class="v mono" id="unrealized">–</div></div>
       <div class="stat"><div class="k">Win rate</div><div class="v mono" id="winrate">–</div></div>
-      <div class="stat"><div class="k">Fees paid</div><div class="v mono" id="feesPaid">–</div></div>
+      <div class="stat"><div class="k">Fees · paper</div><div class="v mono" id="feesPaid">–</div></div>
     </div>
-    <label>Set demo balance</label>
+    <label for="balCustom">Set demo balance (paper)</label>
     <div class="row" id="balPresets">
       <button data-bal="5">$5</button><button data-bal="50">$50</button><button data-bal="100">$100</button><button data-bal="1000">$1,000</button>
       <input id="balCustom" type="number" min="1" placeholder="Custom $" style="flex:1;min-width:110px">
@@ -106,21 +118,22 @@ canvas#spark{width:100%;height:64px;display:block;margin-top:10px}
 
   <!-- TRADE -->
   <section class="card">
-    <h2>Trade a memecoin</h2>
+    <h2><span>Trade a memecoin <span class="paperTag">DEMO · PAPER</span></span></h2>
     <div class="row">
+      <label class="sr-only" for="caInput">Token contract address or search name</label>
       <input id="caInput" placeholder="Paste contract address (CA) or search name…" style="flex:1;min-width:200px" autocomplete="off">
       <button id="caGo" class="on">Load</button>
     </div>
     <div id="tokenBox" style="margin-top:6px"></div>
     <div id="tradeBox" style="display:none">
-      <label>Amount per trade (USD)</label>
+      <label for="amtCustom">Amount per trade (USD) — demo paper</label>
       <div class="row" id="amtPresets">
         <button data-amt="1">$1</button><button data-amt="5">$5</button><button data-amt="10">$10</button><button data-amt="25">$25</button>
         <input id="amtCustom" type="number" min="0.1" step="any" placeholder="Custom" style="flex:1;min-width:90px">
       </div>
       <div class="kv" id="fillPreview"></div>
       <div class="row" style="margin-top:14px">
-        <button class="buy" id="buyBtn">BUY</button>
+        <button class="buy" id="buyBtn">Demo buy</button>
       </div>
       <div class="small" style="margin-top:8px">Fill = live DexScreener price + simulated price impact from pool liquidity. Auto-sell ladder applies on entry (below).</div>
     </div>
@@ -129,29 +142,29 @@ canvas#spark{width:100%;height:64px;display:block;margin-top:10px}
   <!-- SETTINGS -->
   <section class="card">
     <h2>Bot settings</h2>
-    <label>Priority fee (per trade) — low keeps small capital alive</label>
-    <div class="row" id="feePresets">
+    <span id="feeLabel" style="font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.8px;display:block;margin:12px 0 6px">Priority fee (per trade) — low keeps small capital alive</span>
+    <div class="row" id="feePresets" role="group" aria-labelledby="feeLabel">
       <button data-fee="0.0001">Low · 0.0001 SOL</button>
       <button data-fee="0.001">Med · 0.001</button>
       <button data-fee="0.005">High · 0.005</button>
     </div>
     <div class="small" id="feeNote" style="margin-top:7px"></div>
-    <label>Slippage tolerance: <span id="slipVal" class="mono"></span></label>
+    <label for="slip">Slippage tolerance: <span id="slipVal" class="mono"></span></label>
     <input id="slip" type="range" min="1" max="50" step="1" style="padding:0">
-    <label style="margin-top:16px">Auto-sell ladder</label>
+    <span style="font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.8px;display:block;margin:16px 0 6px">Auto-sell ladder</span>
     <label class="switch" style="text-transform:none;letter-spacing:0;font-size:14px;color:var(--txt)"><input type="checkbox" id="autoSell"> Sell 50% at 2x · 20% at 5x · 15% at 10x · 10% at 25x · 5% moonbag · stop-loss −50%</label>
-    <div class="small" style="margin-top:7px">Auto-sell checks prices every 12s <b>while this page is open</b>. Close the tab and the ladder sleeps — same honesty rule as any bot.</div>
+    <div class="small" style="margin-top:7px">Auto-sell checks prices every 12s <b>while this page is open</b>. Close the tab and the ladder stops.</div>
   </section>
 
   <!-- POSITIONS -->
   <section class="card">
-    <h2>Open positions <span class="mut" id="posCount" style="text-transform:none;letter-spacing:0"></span></h2>
+    <h2>Open demo positions <span class="mut" id="posCount" style="text-transform:none;letter-spacing:0"></span></h2>
     <div id="positions"><div class="small">No positions yet. Load a token above or pick from trending, set your amount, hit BUY.</div></div>
   </section>
 
   <!-- TRENDING -->
   <section class="card">
-    <h2>Trending on Solana <button class="ghost" id="trendRefresh" style="padding:4px 10px;font-size:12px">↻ Refresh</button></h2>
+    <h2>Trending on Solana <button class="ghost" id="trendRefresh" style="font-size:12px">Refresh</button></h2>
     <div id="trending"><div class="small">Loading live pairs…</div></div>
     <div class="small" style="margin-top:8px">Boosted tokens via DexScreener — trending ≠ safe. Check the rug panel before every buy.</div>
   </section>
@@ -163,12 +176,12 @@ canvas#spark{width:100%;height:64px;display:block;margin-top:10px}
   </section>
 
   <section class="card">
-    <h2>Danger zone</h2>
+    <h2>Reset</h2>
     <button id="resetBtn" style="border-color:var(--red);color:var(--red)">Reset demo (wipe everything)</button>
-    <div class="small" style="margin-top:10px">Prices: DexScreener public API. Rug data: RugCheck. Superstars don't sparkle, superstars beam. ✦</div>
+    <div class="small" style="margin-top:10px">Paper only — this page never holds keys or real funds. Prices: DexScreener public API. Rug data: RugCheck.</div>
   </section>
 </main>
-<div id="toast"></div>
+<div id="toast" role="status" aria-live="polite"></div>
 
 <script>
 "use strict";
@@ -217,34 +230,34 @@ function ageStr(ts){if(!ts)return"—";const m=(Date.now()-ts)/60000;if(m<60)ret
 function rugPanel(p,rug){
   const warns=[];let level="good";
   const liq=p.liquidity?.usd||0, fdv=p.fdv||p.marketCap||0;
-  if(liq<3000){warns.push("🚨 Liquidity under $3K — exit may be impossible.");level="bad"}
-  else if(liq<15000){warns.push("⚠️ Thin liquidity ("+fmtBig(liq)+") — heavy slippage on exit.");if(level==="good")level="mid"}
-  if(fdv&&liq/fdv<0.03){warns.push("⚠️ Liquidity is only "+(liq/fdv*100).toFixed(1)+"% of market cap.");if(level==="good")level="mid"}
-  if(p.pairCreatedAt&&(Date.now()-p.pairCreatedAt)<30*60000){warns.push("⚠️ Pair under 30 minutes old — peak rug window.");if(level==="good")level="mid"}
+  if(liq<3000){warns.push("Liquidity under $3K — exit may be impossible.");level="bad"}
+  else if(liq<15000){warns.push("Thin liquidity ("+fmtBig(liq)+") — heavy slippage on exit.");if(level==="good")level="mid"}
+  if(fdv&&liq/fdv<0.03){warns.push("Liquidity is only "+(liq/fdv*100).toFixed(1)+"% of market cap.");if(level==="good")level="mid"}
+  if(p.pairCreatedAt&&(Date.now()-p.pairCreatedAt)<30*60000){warns.push("Pair under 30 minutes old — peak rug window.");if(level==="good")level="mid"}
   const sells=p.txns?.h1?.sells||0,buys=p.txns?.h1?.buys||0;
-  if(sells>buys*1.8&&sells>20){warns.push("⚠️ Sell pressure: "+sells+" sells vs "+buys+" buys (1h).");if(level==="good")level="mid"}
-  if(!p.info?.socials?.length&&!p.info?.websites?.length){warns.push("⚠️ No socials/website on DexScreener — no lore, no trade (your rule).");if(level==="good")level="mid"}
+  if(sells>buys*1.8&&sells>20){warns.push("Sell pressure: "+sells+" sells vs "+buys+" buys (1h).");if(level==="good")level="mid"}
+  if(!p.info?.socials?.length&&!p.info?.websites?.length){warns.push("No socials/website on DexScreener — no lore behind this token.");if(level==="good")level="mid"}
   let rugHtml="";
   if(rug){
     const top10=(rug.topHolders||[]).slice(0,10).reduce((a,h)=>a+(h.pct||0),0);
     const risks=(rug.risks||[]).filter(r=>r.level==="danger"||r.level==="warn");
-    if(top10>30){warns.push("🚨 Top 10 wallets hold "+top10.toFixed(1)+"% — above your 30% line.");level="bad"}
-    else if(top10>20){warns.push("⚠️ Top 10 wallets hold "+top10.toFixed(1)+"% (incl. pools).");if(level==="good")level="mid"}
-    if(rug.mintAuthority) {warns.push("🚨 Mint authority still active — supply can be inflated.");level="bad"}
-    if(rug.freezeAuthority){warns.push("🚨 Freeze authority active — your tokens could be frozen.");level="bad"}
-    if(rug.rugged){warns.push("🚨 RugCheck flags this token as RUGGED.");level="bad"}
-    risks.slice(0,3).forEach(r=>{if(!/mint|freeze/i.test(r.name))warns.push((r.level==="danger"?"🚨 ":"⚠️ ")+esc(r.name)+(r.value?": "+esc(r.value):""))});
+    if(top10>30){warns.push("Top 10 wallets hold "+top10.toFixed(1)+"% — above the 30% caution line.");level="bad"}
+    else if(top10>20){warns.push("Top 10 wallets hold "+top10.toFixed(1)+"% (incl. pools).");if(level==="good")level="mid"}
+    if(rug.mintAuthority) {warns.push("Mint authority still active — supply can be inflated.");level="bad"}
+    if(rug.freezeAuthority){warns.push("Freeze authority active — tokens could be frozen.");level="bad"}
+    if(rug.rugged){warns.push("RugCheck flags this token as RUGGED.");level="bad"}
+    risks.slice(0,3).forEach(r=>{if(!/mint|freeze/i.test(r.name))warns.push(esc(r.name)+(r.value?": "+esc(r.value):""))});
     rugHtml=`<div class="kv">
       <span class="k">RugCheck score</span><span class="v">${rug.score_normalised??"—"}/100 ${rug.score_normalised<=15?"(clean)":rug.score_normalised<=40?"(caution)":"(danger)"}</span>
       <span class="k">Top 10 holders</span><span class="v">${top10.toFixed(1)}%</span>
       <span class="k">Holders</span><span class="v">${(rug.totalHolders||0).toLocaleString()}</span>
-      <span class="k">Mint / freeze</span><span class="v">${rug.mintAuthority?"⚠️ mint on":"mint off"} · ${rug.freezeAuthority?"⚠️ freeze on":"freeze off"}</span>
+      <span class="k">Mint / freeze</span><span class="v">${rug.mintAuthority?"mint on":"mint off"} · ${rug.freezeAuthority?"freeze on":"freeze off"}</span>
     </div>`;
   }else{
-    warns.push("ℹ️ No RugCheck report yet (brand-new token?) — top-10 unknown, treat as guilty until proven.");
+    warns.push("No RugCheck report yet (brand-new token?) — top-10 unknown, treat as guilty until proven.");
     if(level==="good")level="mid";
   }
-  if(!warns.length)warns.push("✅ No major flags: liquidity, age, holders and authorities look sane. Still a memecoin — size like it can go to zero.");
+  if(!warns.length)warns.push("No major flags: liquidity, age, holders and authorities look sane. Still a memecoin — size like it can go to zero.");
   return `<div class="warn ${level}">${warns.join("<br>")}</div>${rugHtml}`;
 }
 function renderToken(p,rug){
@@ -259,7 +272,7 @@ function renderToken(p,rug){
       <div class="sm mono">${esc(ca.slice(0,6))}…${esc(ca.slice(-4))} · ${esc(p.dexId)} · age ${ageStr(p.pairCreatedAt)}</div></div>
       <div class="rt"><div class="pr mono">${fmtP(price)}</div><div class="chg ${cls(ch.h1||0)}">${pct(ch.h1||0)} 1h</div></div>
     </div>
-    <canvas id="spark" width="700" height="128"></canvas>
+    <canvas id="spark" width="700" height="128" role="img" aria-label="Recent price line for this token"></canvas>
     <div class="kv">
       <span class="k">Market cap</span><span class="v">${fmtBig(p.marketCap||p.fdv||0)}</span>
       <span class="k">Liquidity</span><span class="v">${fmtBig(p.liquidity?.usd||0)}</span>
@@ -303,7 +316,7 @@ function renderFill(){
     <span class="k">Est. fill price</span><span class="v">${fmtP(price*(1+imp))} <span class="mut">(impact ${(imp*100).toFixed(2)}%)</span></span>
     <span class="k">You receive ≈</span><span class="v">${(amt/(price*(1+imp))).toLocaleString(undefined,{maximumFractionDigits:2})} $${esc(current.baseToken.symbol)}</span>
     <span class="k">Fee eats</span><span class="v ${fee/amt>0.05?"neg":"pos"}">${(fee/amt*100).toFixed(2)}% of trade</span>`;
-  $("buyBtn").textContent=`BUY ${fmt$(amt)} of $${current.baseToken.symbol}`;
+  $("buyBtn").textContent=`Demo buy ${fmt$(amt)} of $${current.baseToken.symbol}`;
 }
 function log(tag,sym,detail,pnl){
   S.journal.unshift({t:Date.now(),tag,sym,detail,pnl:pnl??null});
@@ -325,7 +338,7 @@ function buy(){
       price,liq:current.liquidity?.usd||0,tp1:false,tp2:false,tp3:false,tp4:false,openedAt:Date.now(),realized:0};
   }
   log("BUY",current.baseToken.symbol,`${fmt$(amt)} @ ${fmtP(fill)} · fee ${fmt$(fee)}`);
-  save();renderAll();toast(`✅ Demo bought ${fmt$(amt)} of $${current.baseToken.symbol} @ ${fmtP(fill)}`);
+  save();renderAll();toast(`Demo bought ${fmt$(amt)} of $${current.baseToken.symbol} @ ${fmtP(fill)}`);
 }
 function sellQty(pos,qty,price,tag,reason){
   qty=Math.min(qty,pos.qty);if(qty<=0)return 0;
@@ -349,11 +362,11 @@ function checkAutoSell(){
   for(const ca of Object.keys(S.positions)){
     const pos=S.positions[ca];if(!pos||!pos.price)continue;
     const mult=pos.price/pos.avg;
-    if(mult<=0.5){const pnl=sellQty(pos,pos.qty,pos.price,"SL","🛑 Stop-loss −50% hit");toast(`🛑 SL: $${pos.sym} stopped out, PnL ${fmt$(pnl)}`);changed=true;continue}
-    if(!pos.tp1&&mult>=2&&S.positions[ca]){pos.tp1=true;const pnl=sellQty(pos,pos.origQty*0.5,pos.price,"TP","🎯 TP1 2x — sold 50%");toast(`🎯 TP1: $${pos.sym} 2x, banked ${fmt$(pnl)} profit`);changed=true}
-    if(S.positions[ca]&&!pos.tp2&&mult>=5){pos.tp2=true;const pnl=sellQty(pos,pos.origQty*0.20,pos.price,"TP","🎯 TP2 5x — sold 20%");toast(`🎯 TP2: $${pos.sym} 5x, banked ${fmt$(pnl)} profit`);changed=true}
-    if(S.positions[ca]&&!pos.tp3&&mult>=10){pos.tp3=true;const pnl=sellQty(pos,pos.origQty*0.15,pos.price,"TP","🎯 TP3 10x — sold 15%");toast(`🎯 TP3: $${pos.sym} 10x, banked ${fmt$(pnl)} profit`);changed=true}
-    if(S.positions[ca]&&!pos.tp4&&mult>=25){pos.tp4=true;const pnl=sellQty(pos,pos.origQty*0.10,pos.price,"TP","🎯 TP4 25x — sold 10%, moonbag rides");toast(`🎯 TP4: $${pos.sym} 25x, banked ${fmt$(pnl)} profit`);changed=true}
+    if(mult<=0.5){const pnl=sellQty(pos,pos.qty,pos.price,"SL","Stop-loss −50% hit");toast(`SL: $${pos.sym} stopped out, PnL ${fmt$(pnl)}`);changed=true;continue}
+    if(!pos.tp1&&mult>=2&&S.positions[ca]){pos.tp1=true;const pnl=sellQty(pos,pos.origQty*0.5,pos.price,"TP","TP1 2x — sold 50%");toast(`TP1: $${pos.sym} 2x, banked ${fmt$(pnl)} profit`);changed=true}
+    if(S.positions[ca]&&!pos.tp2&&mult>=5){pos.tp2=true;const pnl=sellQty(pos,pos.origQty*0.20,pos.price,"TP","TP2 5x — sold 20%");toast(`TP2: $${pos.sym} 5x, banked ${fmt$(pnl)} profit`);changed=true}
+    if(S.positions[ca]&&!pos.tp3&&mult>=10){pos.tp3=true;const pnl=sellQty(pos,pos.origQty*0.15,pos.price,"TP","TP3 10x — sold 15%");toast(`TP3: $${pos.sym} 10x, banked ${fmt$(pnl)} profit`);changed=true}
+    if(S.positions[ca]&&!pos.tp4&&mult>=25){pos.tp4=true;const pnl=sellQty(pos,pos.origQty*0.10,pos.price,"TP","TP4 25x — sold 10%, moonbag rides");toast(`TP4: $${pos.sym} 25x, banked ${fmt$(pnl)} profit`);changed=true}
   }
   if(changed){save();renderAll()}
 }
@@ -377,10 +390,10 @@ function renderAll(){
     const mult=p.price/p.avg,val=p.qty*p.price,pnl=val-p.avg*p.qty;
     const barW=Math.min(100,mult/5*100);
     return `<div class="position">
-      <div class="top"><span class="sym">$${esc(p.sym)}</span><span class="mult ${cls(mult-1)}">${mult.toFixed(2)}x</span></div>
-      <div class="small">Entry ${fmtP(p.avg)} → now ${fmtP(p.price)} · value <b>${fmt$(val)}</b> · PnL <b class="${cls(pnl)}">${fmt$(pnl)}</b></div>
+      <div class="top"><span class="sym">$${esc(p.sym)} <span class="paperTag">PAPER</span></span><span class="mult ${cls(mult-1)}">${mult.toFixed(2)}x</span></div>
+      <div class="small">Paper entry ${fmtP(p.avg)} → now ${fmtP(p.price)} · paper value <b>${fmt$(val)}</b> · paper PnL <b class="${cls(pnl)}">${fmt$(pnl)}</b></div>
       <div class="bar"><i style="width:${barW}%"></i></div>
-      <div class="rules"><span>🛑 SL 0.50x</span><b class="${p.tp1?"done":""}">🎯 50% @ 2x</b><b class="${p.tp2?"done":""}">🎯 20% @ 5x</b><b class="${p.tp3?"done":""}">🎯 15% @ 10x</b><b class="${p.tp4?"done":""}">🎯 10% @ 25x</b><span>🚀 5% moonbag</span></div>
+      <div class="rules"><span>SL 0.50x</span><b class="${p.tp1?"done":""}">50% @ 2x</b><b class="${p.tp2?"done":""}">20% @ 5x</b><b class="${p.tp3?"done":""}">15% @ 10x</b><b class="${p.tp4?"done":""}">10% @ 25x</b><span>5% moonbag</span></div>
       <div class="row" style="margin-top:11px">
         <button onclick="manualSell('${caSafe(p.ca)}',0.25)">Sell 25%</button>
         <button onclick="manualSell('${caSafe(p.ca)}',0.5)">Sell 50%</button>
@@ -416,11 +429,11 @@ async function loadTrending(){
     });
     const list=cas.map(ca=>byCa[ca]).filter(Boolean).slice(0,10);
     $("trending").innerHTML=list.map(p=>`
-      <div class="tok" onclick="loadToken('${caSafe(p.baseToken.address)}');window.scrollTo({top:0,behavior:'smooth'})">
-        ${p.info?.imageUrl?`<img src="${esc(p.info.imageUrl)}" onerror="this.style.display='none'">`:`<img alt="">`}
-        <div><div class="nm">$${esc(p.baseToken.symbol)}</div><div class="sm">MC ${fmtBig(p.marketCap||p.fdv||0)} · Liq ${fmtBig(p.liquidity?.usd||0)} · ${ageStr(p.pairCreatedAt)}</div></div>
-        <div class="rt"><div class="pr mono">${fmtP(parseFloat(p.priceUsd))}</div><div class="chg ${cls(p.priceChange?.h1||0)}">${pct(p.priceChange?.h1||0)} 1h</div></div>
-      </div>`).join("")||'<div class="small">No trending pairs returned right now.</div>';
+      <button class="tok tokbtn" aria-label="Load $${esc(p.baseToken.symbol)}" onclick="loadToken('${caSafe(p.baseToken.address)}');window.scrollTo({top:0,behavior:'smooth'})">
+        ${p.info?.imageUrl?`<img src="${esc(p.info.imageUrl)}" alt="" onerror="this.style.display='none'">`:`<img alt="">`}
+        <span class="mid"><span class="nm">$${esc(p.baseToken.symbol)}</span><br><span class="sm">MC ${fmtBig(p.marketCap||p.fdv||0)} · Liq ${fmtBig(p.liquidity?.usd||0)} · ${ageStr(p.pairCreatedAt)}</span></span>
+        <span class="rt"><span class="pr mono">${fmtP(parseFloat(p.priceUsd))}</span><br><span class="chg ${cls(p.priceChange?.h1||0)}">${pct(p.priceChange?.h1||0)} 1h</span></span>
+      </button>`).join("")||'<div class="small">No trending pairs returned right now.</div>';
   }catch(e){$("trending").innerHTML='<div class="small">Trending unavailable right now — paste a CA above instead.</div>'}
 }
 async function searchOrLoad(){
@@ -433,12 +446,12 @@ async function searchOrLoad(){
       .sort((a,b)=>(b.liquidity?.usd||0)-(a.liquidity?.usd||0))
       .filter(p=>{const ca=p.baseToken.address;if(seen[ca])return false;seen[ca]=1;return true}).slice(0,6);
     $("tokenBox").innerHTML=list.length?list.map(p=>`
-      <div class="tok" onclick="loadToken('${caSafe(p.baseToken.address)}')">
-        ${p.info?.imageUrl?`<img src="${esc(p.info.imageUrl)}" onerror="this.style.display='none'">`:`<img alt="">`}
-        <div><div class="nm">$${esc(p.baseToken.symbol)} <span class="mut" style="font-weight:600">${esc(p.baseToken.name)}</span></div>
-        <div class="sm">MC ${fmtBig(p.marketCap||p.fdv||0)} · Liq ${fmtBig(p.liquidity?.usd||0)}</div></div>
-        <div class="rt"><div class="pr mono">${fmtP(parseFloat(p.priceUsd))}</div><div class="chg ${cls(p.priceChange?.h1||0)}">${pct(p.priceChange?.h1||0)} 1h</div></div>
-      </div>`).join(""):'<div class="warn mid">No Solana pairs matched that search.</div>';
+      <button class="tok tokbtn" aria-label="Load $${esc(p.baseToken.symbol)}" onclick="loadToken('${caSafe(p.baseToken.address)}')">
+        ${p.info?.imageUrl?`<img src="${esc(p.info.imageUrl)}" alt="" onerror="this.style.display='none'">`:`<img alt="">`}
+        <span class="mid"><span class="nm">$${esc(p.baseToken.symbol)} <span class="mut" style="font-weight:600">${esc(p.baseToken.name)}</span></span><br>
+        <span class="sm">MC ${fmtBig(p.marketCap||p.fdv||0)} · Liq ${fmtBig(p.liquidity?.usd||0)}</span></span>
+        <span class="rt"><span class="pr mono">${fmtP(parseFloat(p.priceUsd))}</span><br><span class="chg ${cls(p.priceChange?.h1||0)}">${pct(p.priceChange?.h1||0)} 1h</span></span>
+      </button>`).join(""):'<div class="warn mid">No Solana pairs matched that search.</div>';
     $("tradeBox").style.display="none";
   }catch(e){$("tokenBox").innerHTML='<div class="warn bad">Search failed — check connection.</div>'}
 }

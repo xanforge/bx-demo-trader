@@ -7,51 +7,76 @@
 <meta name="description" content="BX Trader Telegram Mini App: demo + live multi-chain trading.">
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
-:root{--bg:#0a0a0c;--card:#141418;--card2:#1b1b21;--line:#26262e;--txt:#f2f2f5;--mut:#9a9aa5;--grn:#22c55e;--red:#ef4444;--amb:#f59e0b;--acc:#a3e635;--blue:#38bdf8}
+:root{--bg:#0a0a0c;--card:#141418;--card2:#1b1b21;--line:#26262e;--txt:#f2f2f5;--mut:#a8a8b4;--grn:#22c55e;--red:#ef4444;--amb:#f59e0b;--acc:#a3e635;--blue:#38bdf8}
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
 body{background:var(--bg);color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding-bottom:calc(92px + env(safe-area-inset-bottom))}
-section{scroll-margin-top:76px}
+section{scroll-margin-top:138px}
+body.live-mode::after{content:"";position:fixed;inset:0;border:3px solid var(--red);pointer-events:none;z-index:55}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.skip{position:absolute;left:-9999px;top:0;background:var(--acc);color:#000;padding:12px 16px;font-weight:800;z-index:60;min-height:44px;display:inline-flex;align-items:center}
+.skip:focus{left:0}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+details summary{min-height:44px;display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:700;font-size:14px}
+.paperTag{display:inline-block;padding:2px 8px;border-radius:99px;border:1px solid var(--amb);color:var(--amb);font-size:10px;font-weight:900;letter-spacing:1px;vertical-align:2px}
+.liveTag{display:inline-block;padding:2px 8px;border-radius:99px;border:1px solid var(--red);background:rgba(239,68,68,.15);color:#fca5a5;font-size:10px;font-weight:900;letter-spacing:1px;vertical-align:2px}
+.equityLabel{font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:1px;margin-bottom:2px}
+body.live-mode .equity{font-size:26px;color:var(--mut)}
+#walletBox{margin-top:14px}
+body.live-mode #walletBox{border:1px solid rgba(239,68,68,.55);border-radius:12px;padding:12px}
+.walletHead{font-size:11px;font-weight:900;letter-spacing:1px;text-transform:uppercase;color:var(--mut);margin-bottom:4px}
+body.live-mode .walletHead{color:#fca5a5}
+.liveSellBox{border:1px solid rgba(239,68,68,.55);border-radius:12px;padding:11px;margin-top:11px}
+.liveSellHead{font-size:12px;font-weight:900;letter-spacing:.6px;text-transform:uppercase;color:#fca5a5}
+.tokbtn{width:100%;background:none;border:none;border-bottom:1px solid var(--line);border-radius:0;text-align:left;font:inherit;color:inherit}
+.tokmain{flex:1;min-width:0;background:none;border:none;border-radius:0;text-align:left;font:inherit;color:inherit;padding:0;min-height:44px}
+.tok .mid{flex:1;min-width:0}
+.tok .nm,.tok .sm{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tok .rt{flex:none}
+a.chartlink{display:inline-flex;align-items:center;min-height:44px;font-weight:700}
 #bottomNav{position:fixed;left:0;right:0;bottom:0;z-index:20;display:grid;grid-template-columns:repeat(5,1fr);background:rgba(16,16,20,.96);backdrop-filter:blur(10px);border-top:1px solid var(--line);padding:8px 6px calc(8px + env(safe-area-inset-bottom))}
-#bottomNav button{background:none;border:none;color:var(--mut);font-size:11px;padding:6px 2px;border-radius:10px}
-#bottomNav button b{display:block;font-size:19px;margin-bottom:2px}
-#bottomNav button.on{color:var(--acc);background:rgba(163,230,53,.08)}
+#bottomNav button{background:none;border:none;color:var(--mut);font-size:12px;font-weight:600;padding:6px 2px;border-radius:10px;min-height:52px}
+#bottomNav button.on{color:var(--acc);background:rgba(163,230,53,.08);font-weight:900}
 .riskbar{height:8px;background:#0d0d10;border-radius:99px;overflow:hidden;margin:8px 0}
 .riskbar i{display:block;height:100%;border-radius:99px}
-select{background:#0d0d10;border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:9px;font-size:13px;font-weight:700}
+select{background:#0d0d10;border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:9px;font-size:13px;font-weight:700;min-height:44px}
 .pill{display:inline-block;padding:3px 9px;border-radius:99px;border:1px solid var(--line);background:var(--card2);font-size:11px;font-weight:800}
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-header{position:sticky;top:0;z-index:10;background:rgba(10,10,12,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);padding:calc(10px + env(safe-area-inset-top)) 16px 10px;display:flex;align-items:center;gap:10px}
+header{position:sticky;top:0;z-index:10;background:rgba(10,10,12,.94);backdrop-filter:blur(8px);border-bottom:1px solid var(--line);padding:calc(10px + env(safe-area-inset-top)) 16px 10px;display:flex;flex-direction:column;align-items:center;gap:10px}
+header>*{width:100%;max-width:728px}
+body.live-mode header{border-bottom-color:var(--red)}
+.hrow{display:flex;align-items:center;gap:10px;min-width:0}
+.hrow .titles{min-width:0}
+.hrow .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.modeseg{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:4px}
+.modeseg button{border:1px solid transparent;background:transparent;color:var(--mut);border-radius:9px;min-height:44px;font-size:14px;font-weight:900;letter-spacing:.6px}
+.modeseg button small{display:block;font-size:10px;font-weight:700;letter-spacing:1px;text-transform:uppercase}
+.modeseg button[aria-pressed="true"]#modeDemo{background:rgba(34,197,94,.16);color:#4ade80;border-color:rgba(34,197,94,.55)}
+.modeseg button[aria-pressed="true"]#modeLive{background:var(--red);color:#fff;border-color:var(--red)}
 #backBtn{display:none;flex:none;padding:8px 11px;border-radius:10px;font-weight:900}
 .logo{width:36px;height:36px;border-radius:10px;background:#000;border:1px solid var(--acc);display:flex;align-items:center;justify-content:center;font-weight:900;color:var(--acc);font-size:15px;flex:none}
 header h1{font-size:17px}header .sub{font-size:11px;color:var(--mut)}
-.badge{margin-left:auto;font-weight:800;font-size:11px;padding:5px 10px;border-radius:99px;letter-spacing:.5px;border:1px solid var(--line);background:var(--card2);color:var(--txt);cursor:pointer}
-.badge.demo{background:rgba(34,197,94,.15);color:var(--grn);border-color:rgba(34,197,94,.5)}
-.badge.live{background:rgba(239,68,68,.15);color:#fca5a5;border-color:rgba(239,68,68,.55)}
 main{max-width:760px;margin:0 auto;padding:14px 14px 0;display:flex;flex-direction:column;gap:14px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px}
-.card h2{font-size:13px;text-transform:uppercase;letter-spacing:1.2px;color:var(--mut);margin-bottom:12px;display:flex;justify-content:space-between;align-items:center}
+.card h2{font-size:13px;text-transform:uppercase;letter-spacing:1.2px;color:var(--mut);margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px 10px}
 .equity{font-size:36px;font-weight:900;letter-spacing:-.5px}
 .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-top:12px}
 .stat{background:var(--card2);border-radius:12px;padding:10px}
-.stat .k{font-size:10px;color:var(--mut);text-transform:uppercase;letter-spacing:.8px}
+.stat .k{font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.3px}
 .stat .v{font-size:15px;font-weight:800;margin-top:3px;word-break:break-word}
 .pos{color:var(--grn)}.neg{color:var(--red)}.mut{color:var(--mut)}
 .row{display:flex;gap:8px;flex-wrap:wrap}
-button{border:1px solid var(--line);background:var(--card2);color:var(--txt);border-radius:10px;padding:9px 13px;font-size:14px;font-weight:700;cursor:pointer}
-button{transition:transform .12s ease,opacity .12s ease,background .15s ease}
-button:active{transform:scale(.97)}button:disabled{opacity:.45}
-.card{animation:fadein .25s ease}
-@keyframes fadein{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
-.skeleton{border-radius:12px;background:linear-gradient(100deg,var(--card2) 40%,#23232b 50%,var(--card2) 60%);background-size:200% 100%;animation:shimmer 1.2s infinite;min-height:56px;margin:8px 0}
-@keyframes shimmer{from{background-position:180% 0}to{background-position:-20% 0}}
+button{border:1px solid var(--line);background:var(--card2);color:var(--txt);border-radius:10px;padding:9px 13px;font-size:14px;font-weight:700;cursor:pointer;min-height:44px}
+button{transition:opacity .12s ease,background .15s ease}
+button:disabled{opacity:.45}
+.skeleton{border-radius:12px;background:var(--card2);min-height:56px;margin:8px 0}
 #tokenBox{min-height:64px}#trending{min-height:120px}
-@media (prefers-reduced-motion:reduce){.card,.skeleton{animation:none}button{transition:none}}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 button.on{background:var(--acc);color:#000;border-color:var(--acc)}
 button.buy{background:var(--grn);color:#04150a;border:none;flex:1;padding:15px;font-size:17px;font-weight:900;border-radius:13px}
 button.buy.live{background:var(--red);color:#fff}
 button.ghost{background:transparent}
-input{background:#0d0d10;border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:11px 12px;font-size:15px;width:100%}
-input:focus{outline:none;border-color:var(--acc)}
+input{background:#0d0d10;border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:11px 12px;font-size:15px;width:100%;min-height:44px}
+input:focus{border-color:var(--acc)}
 label{font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.8px;display:block;margin:12px 0 6px}
 .tok{display:flex;align-items:center;gap:11px;padding:11px 4px;border-bottom:1px solid var(--line);cursor:pointer}
 .tok:last-child{border-bottom:none}
@@ -60,7 +85,7 @@ label{font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.8
 .tok .rt{margin-left:auto;text-align:right}.tok .pr{font-weight:800;font-size:14px}
 .chg{font-size:12px;font-weight:800}
 .kv{display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;font-size:13px;margin-top:12px}
-.kv .k{color:var(--mut)}.kv .v{text-align:right;font-weight:700;word-break:break-all}
+.kv .k{color:var(--mut)}.kv .v{text-align:right;font-weight:700;word-break:break-word;min-width:0}
 .position{border:1px solid var(--line);border-radius:13px;padding:13px;margin-bottom:10px;background:var(--card2)}
 .position .top{display:flex;justify-content:space-between;align-items:baseline}
 .position .sym{font-weight:900;font-size:16px}.mult{font-size:20px;font-weight:900}
@@ -76,83 +101,102 @@ label{font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.8
 .warn.mid{background:rgba(245,158,11,.10);border:1px solid rgba(245,158,11,.4)}
 .warn.good{background:rgba(34,197,94,.10);border:1px solid rgba(34,197,94,.4)}
 a{color:var(--blue);text-decoration:none}
-#toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translateX(-50%) translateY(90px);background:#1f2937;color:#fff;padding:13px 18px;border-radius:13px;font-weight:700;font-size:14px;z-index:50;transition:transform .25s;max-width:92vw;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.5);white-space:pre-wrap}
-#toast.show{transform:translateX(-50%) translateY(0)}
+#toast{visibility:hidden;position:fixed;left:50%;bottom:calc(92px + env(safe-area-inset-bottom));pointer-events:none;transform:translateX(-50%) translateY(90px);background:#1f2937;color:#fff;padding:13px 18px;border-radius:13px;font-weight:700;font-size:14px;z-index:50;transition:transform .25s;max-width:92vw;text-align:center;box-shadow:0 10px 30px rgba(0,0,0,.5);white-space:pre-wrap}
+#toast.show{visibility:visible;transform:translateX(-50%) translateY(0)}
 .tabs{display:flex;gap:8px;overflow-x:auto;padding-bottom:2px}
 .tabs button{flex:none}
 </style>
 </head>
 <body>
+<a class="skip" href="#sec-portfolio">Skip to your book</a>
 <header>
-  <button id="backBtn" aria-label="Back">⬅️ Back</button>
-  <div class="logo">BX</div>
-  <div><h1>BX Trader</h1><div class="sub" id="who">Telegram Mini App</div></div>
-  <button class="badge demo" id="modeBadge">🟢 DEMO</button>
+  <div class="hrow">
+    <button id="backBtn" aria-label="Back to previous section">Back</button>
+    <div class="logo" aria-hidden="true">BX</div>
+    <div class="titles"><h1>BX Trader</h1><div class="sub" id="who">Telegram Mini App</div></div>
+  </div>
+  <div class="modeseg" role="group" aria-label="Trading mode">
+    <button id="modeDemo" aria-pressed="true">DEMO<small>Paper only</small></button>
+    <button id="modeLive" aria-pressed="false">LIVE<small>Real funds</small></button>
+  </div>
 </header>
 <main>
-  <div id="authWarn" class="warn mid" style="display:none">Open this app inside Telegram (bot menu button or /app) to load your BX book. Trending below is public preview only — no trading outside Telegram.</div>
+  <div id="authWarn" class="warn mid" style="display:none">Public preview — open in Telegram via @__BOT_USERNAME__ to load your book and trade. Discover below is public data only.</div>
 
   <section class="card" id="sec-portfolio">
-    <h2><span id="bookTitle">Demo book (paper)</span><button class="ghost" id="refreshBtn" style="padding:4px 10px;font-size:12px">↻ Refresh</button></h2>
+    <h2><span><span id="bookTitle">Demo book</span> <span class="paperTag">PAPER</span></span><button class="ghost" id="refreshBtn" style="font-size:12px">Refresh</button></h2>
+    <div id="liveBanner" class="warn bad" style="display:none;margin:0 0 12px"><strong>LIVE mode — real funds.</strong> Every number in this card is paper only, not your wallet balance.</div>
+    <div class="equityLabel">Paper equity</div>
     <div class="equity mono" id="equity">–</div>
     <div class="small" id="equitySub">Loading your book…</div>
     <div class="grid3">
-      <div class="stat"><div class="k">Cash (demo)</div><div class="v mono" id="cash">–</div></div>
-      <div class="stat"><div class="k">In positions</div><div class="v mono" id="inPos">–</div></div>
-      <div class="stat"><div class="k">Realized PnL</div><div class="v mono" id="realized">–</div></div>
-      <div class="stat"><div class="k">Unrealized</div><div class="v mono" id="unrealized">–</div></div>
-      <div class="stat"><div class="k">Fees paid</div><div class="v mono" id="feesPaid">–</div></div>
+      <div class="stat"><div class="k">Cash · paper</div><div class="v mono" id="cash">–</div></div>
+      <div class="stat"><div class="k">Positions · paper</div><div class="v mono" id="inPos">–</div></div>
+      <div class="stat"><div class="k">Realized · paper</div><div class="v mono" id="realized">–</div></div>
+      <div class="stat"><div class="k">Unrealized · paper</div><div class="v mono" id="unrealized">–</div></div>
+      <div class="stat"><div class="k">Fees · paper</div><div class="v mono" id="feesPaid">–</div></div>
       <div class="stat"><div class="k">Per trade</div><div class="v mono" id="perTrade">–</div></div>
     </div>
     <div id="demoBalBox">
-      <label>Add demo balance</label>
+      <label for="addCustom">Add demo balance (paper)</label>
       <div class="row">
         <button data-add="5">+$5</button><button data-add="25">+$25</button><button data-add="100">+$100</button>
         <input id="addCustom" type="number" min="0.01" step="any" placeholder="Custom $" style="flex:1;min-width:100px">
         <button id="addBtn">Add</button>
       </div>
     </div>
-    <div class="small" id="walletLine" style="margin-top:10px"></div>
-    <div id="riskDesk" style="margin-top:14px"></div>
+    <div id="walletBox">
+      <div class="walletHead" id="walletHead">Live wallet</div>
+      <div class="small" id="walletLine"></div>
+      <div class="small" id="walletNote"></div>
+    </div>
+    <details id="riskDesk" style="margin-top:8px">
+      <summary>Risk desk (paper book) — <span id="riskVerdict">…</span></summary>
+      <div id="riskBody"></div>
+    </details>
     <div class="small" id="updatedLine" style="margin-top:8px"></div>
   </section>
 
   <section class="card" id="sec-trade">
-    <h2>Trade</h2>
+    <h2><span>Trade <span id="tradeModeTag" class="paperTag">DEMO · PAPER</span></span></h2>
     <div class="row">
+      <label class="sr-only" for="caInput">Token contract address, link, or ticker</label>
       <input id="caInput" placeholder="Paste CA, link, or $ticker…" style="flex:1;min-width:200px" autocomplete="off">
       <button id="caGo" class="on">Load</button>
     </div>
     <div id="tokenBox" style="margin-top:6px"></div>
     <div id="tradeBox" style="display:none">
-      <label>Amount (USD)</label>
+      <label id="amtLabel" for="amtCustom">Amount (USD) — demo paper</label>
       <div class="row" id="amtPresets">
-        <button data-amt="1">$1</button><button data-amt="5">$5</button><button data-amt="10">$10</button><button data-amt="25">$25</button>
+        <button data-amt="1" aria-pressed="false">$1</button><button data-amt="5" aria-pressed="true">$5</button><button data-amt="10" aria-pressed="false">$10</button><button data-amt="25" aria-pressed="false">$25</button>
         <input id="amtCustom" type="number" min="0.01" step="any" placeholder="Custom" style="flex:1;min-width:90px">
       </div>
-      <div class="row" style="margin-top:14px"><button class="buy" id="buyBtn">BUY</button></div>
+      <div class="row" style="margin-top:14px"><button class="buy" id="buyBtn">Demo buy</button></div>
       <div class="small" id="buyNote" style="margin-top:8px"></div>
-      <label>Quick size (% of demo cash)</label>
-      <div class="row"><button data-pctcash="5">5%</button><button data-pctcash="10">10%</button><button data-pctcash="25">25%</button><button data-pctcash="50">50%</button></div>
-      <div class="row" style="margin-top:12px"><button id="watchBtn">👁️ Watch</button><input id="alertTarget" type="number" step="any" min="0" placeholder="Alert price $" style="flex:1;min-width:110px"><button id="alertBtn">🔔 Alert</button></div>
+      <div id="quickSize">
+        <div class="small" style="margin:12px 0 6px">Or size by demo cash:</div>
+        <div class="row"><button data-pctcash="5">5%</button><button data-pctcash="10">10%</button><button data-pctcash="25">25%</button><button data-pctcash="50">50%</button></div>
+      </div>
+      <div class="row" style="margin-top:12px"><button id="watchBtn">Watch</button><label class="sr-only" for="alertTarget">Alert price in USD</label><input id="alertTarget" type="number" step="any" min="0" placeholder="Alert price $" style="flex:1;min-width:110px"><button id="alertBtn">Set alert</button></div>
     </div>
-    <div id="tradeResult"></div>
+    <div id="tradeResult" aria-live="polite"></div>
   </section>
 
   <section class="card" id="sec-positions">
-    <h2>Open demo positions <span class="mut" id="posCount" style="text-transform:none;letter-spacing:0"></span></h2>
-    <div class="row" style="margin-bottom:10px"><select id="posSort"><option value="value">Sort: value</option><option value="mult">Sort: multiple</option><option value="pnl">Sort: PnL</option></select></div>
+    <h2><span id="posTitle">Open demo positions</span> <span class="mut" id="posCount" style="text-transform:none;letter-spacing:0;font-size:12px"></span></h2>
+    <div id="posBanner" class="warn bad" style="display:none;margin:0 0 12px"><strong>These cards track your paper book.</strong> The red sell buttons act on your real wallet holdings of the same token — not the paper quantity shown.</div>
+    <div class="row" style="margin-bottom:10px"><label class="sr-only" for="posSort">Sort positions</label><select id="posSort"><option value="value">Sort: value</option><option value="mult">Sort: multiple</option><option value="pnl">Sort: PnL</option></select></div>
     <div id="positions"><div class="small">Loading…</div></div>
   </section>
 
   <section class="card" id="sec-discover">
     <h2>Discover</h2>
     <div class="tabs">
-      <button data-feed="trending" class="on">🔥 Trending</button>
-      <button data-feed="new">🆕 New pairs</button>
-      <button data-feed="boosted">🚀 Boosted</button>
+      <button data-feed="trending" class="on" aria-pressed="true">Trending</button>
+      <button data-feed="new" aria-pressed="false">New pairs</button>
+      <button data-feed="boosted" aria-pressed="false">Boosted</button>
     </div>
-    <div class="row" style="margin-top:10px"><input id="feedFilter" placeholder="Filter symbol / chain…" style="flex:1;min-width:140px"><select id="feedSort"><option value="feed">Sort: feed</option><option value="mcap">Market cap</option><option value="liquidity">Liquidity</option><option value="change">1h change</option><option value="risk">Lowest risk</option></select></div>
+    <div class="row" style="margin-top:10px"><label class="sr-only" for="feedFilter">Filter by symbol or chain</label><input id="feedFilter" placeholder="Filter symbol / chain…" style="flex:1;min-width:140px"><label class="sr-only" for="feedSort">Sort feed</label><select id="feedSort"><option value="feed">Sort: feed</option><option value="mcap">Market cap</option><option value="liquidity">Liquidity</option><option value="change">1h change</option><option value="risk">Lowest risk</option></select></div>
     <div id="trending" style="margin-top:8px"><div class="small">Loading live pairs…</div></div>
     <div class="small" style="margin-top:8px">DexScreener feeds — trending ≠ safe. Check liquidity, age and holders before every buy.</div>
   </section>
@@ -160,7 +204,7 @@ a{color:var(--blue);text-decoration:none}
   <section class="card" id="sec-watch">
     <h2>Watchlist + alerts</h2>
     <div id="watchlist"><div class="small">—</div></div>
-    <label>Price alerts</label><div id="alerts"><div class="small">—</div></div>
+    <h3 style="font-size:12px;text-transform:uppercase;letter-spacing:1px;color:var(--mut);margin:14px 0 4px">Price alerts</h3><div id="alerts"><div class="small">—</div></div>
   </section>
 
   <section class="card">
@@ -169,17 +213,21 @@ a{color:var(--blue);text-decoration:none}
   </section>
 
   <section class="card">
-    <h2>More in the bot</h2>
-    <div class="small" id="gatedLine"></div>
-    <div class="row" style="margin-top:12px">
+    <h2>Bot-only features</h2>
+    <div class="small">Perps, sniper, copy trading, limit/DCA, exits, withdraw, bridge and seed export are in the bot chat, each with a button confirmation.</div>
+    <details style="margin-top:4px">
+      <summary>Feature status</summary>
+      <div class="small" id="gatedLine"></div>
+    </details>
+    <div class="row" style="margin-top:8px">
       <button id="openBot">Open @__BOT_USERNAME__</button>
       <button id="closeApp" class="ghost">Close app</button>
     </div>
-    <div class="small" style="margin-top:10px">Perps, sniper, copy, limit/DCA, exits, withdraw, bridge and seed export live in the bot chat with button confirmations. Never send private keys or seed phrases in chat or in this app.</div>
+    <div class="small" style="margin-top:10px"><strong>Never send private keys or seed phrases in chat or in this app.</strong></div>
   </section>
 </main>
-<nav id="bottomNav"><button data-nav="sec-portfolio" class="on"><b>💼</b>Book</button><button data-nav="sec-trade"><b>⚡</b>Trade</button><button data-nav="sec-positions"><b>📊</b>Positions</button><button data-nav="sec-discover"><b>🔥</b>Discover</button><button data-nav="sec-watch"><b>👁️</b>Watch</button></nav>
-<div id="toast"></div>
+<nav id="bottomNav" aria-label="Sections"><button data-nav="sec-portfolio" class="on" aria-current="true">Book</button><button data-nav="sec-trade">Trade</button><button data-nav="sec-positions">Positions</button><button data-nav="sec-discover">Discover</button><button data-nav="sec-watch">Watch</button></nav>
+<div id="toast" role="status" aria-live="polite"></div>
 <script>
 "use strict";
 const tg = window.Telegram && window.Telegram.WebApp;
@@ -208,10 +256,13 @@ function updateBackButton(){
 function goSection(id, push = true){
   if (push && id !== currentSection) navHistory.push(currentSection);
   currentSection = id;
-  document.querySelectorAll("[data-nav]").forEach(x =>
-    x.classList.toggle("on", x.dataset.nav === id));
+  document.querySelectorAll("[data-nav]").forEach(x => {
+    x.classList.toggle("on", x.dataset.nav === id);
+    if (x.dataset.nav === id) x.setAttribute("aria-current", "true");
+    else x.removeAttribute("aria-current");
+  });
   const el = $(id);
-  if (el) el.scrollIntoView({behavior:"smooth"});
+  if (el) el.scrollIntoView({behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth"});
   updateBackButton();
 }
 function goBack(){
@@ -259,20 +310,28 @@ function resultBox(text, kind){
   $("tradeResult").innerHTML = text ? `<div class="warn ${kind||"good"}">${esc(text)}</div>` : "";
 }
 async function guard(fn){
-  if (busy) { toast("⏳ Working on the last tap…"); return; } busy = true;
-  try { await fn(); } catch(e){ toast("⚠️ " + e.message); haptic("error"); }
+  if (busy) { toast("Working on the last tap…"); return; } busy = true;
+  try { await fn(); } catch(e){ toast(e.message); haptic("error"); }
   finally { busy = false; }
 }
 
 function renderState(){
   if (!S) return;
   const live = S.mode === "live";
-  const badge = $("modeBadge");
-  badge.textContent = live ? "🔴 LIVE — tap for demo" : "🟢 DEMO — tap for live";
-  badge.className = "badge " + (live ? "live" : "demo");
+  document.body.classList.toggle("live-mode", live);
+  $("modeDemo").setAttribute("aria-pressed", String(!live));
+  $("modeLive").setAttribute("aria-pressed", String(live));
+  $("liveBanner").style.display = live ? "block" : "none";
+  $("posBanner").style.display = live ? "block" : "none";
+  $("posTitle").textContent = live ? "Paper positions" : "Open demo positions";
+  const tag = $("tradeModeTag");
+  tag.textContent = live ? "LIVE · REAL FUNDS" : "DEMO · PAPER";
+  tag.className = live ? "liveTag" : "paperTag";
+  $("amtLabel").textContent = live ? "Amount (USD) — LIVE, real wallet funds" : "Amount (USD) — demo paper";
+  $("quickSize").style.display = live ? "none" : "block";
   $("equity").textContent = fmt$(S.equity);
-  $("bookTitle").textContent = live ? "Demo book (paper) · 🔴 LIVE mode" : "Demo book (paper)";
-  $("equitySub").innerHTML = (live ? "🔴 LIVE mode: confirmed trades use real wallet funds — the numbers below are still your demo (paper) book, not your wallet. " : "🟢 Demo (paper) — no real funds. ")
+  $("bookTitle").textContent = "Demo book";
+  $("equitySub").innerHTML = (live ? "Paper book only. " : "Paper only — no real funds. ")
     + `Started ${fmt$(S.start)} · PnL <b class="${cls(S.equity - S.start)}">${fmt$(S.equity - S.start)}</b> · ladder ${esc(S.ladder)}`;
   $("cash").textContent = fmt$(S.cash);
   $("inPos").textContent = fmt$(S.in_positions);
@@ -281,16 +340,26 @@ function renderState(){
   $("feesPaid").textContent = fmt$(S.fees);
   $("perTrade").textContent = fmt$(S.amount);
   amount = S.amount || amount;
-  document.querySelectorAll("#amtPresets button").forEach(b => b.classList.toggle("on", +b.dataset.amt === amount));
+  document.querySelectorAll("#amtPresets button").forEach(b => {
+    const on = +b.dataset.amt === amount;
+    b.classList.toggle("on", on); b.setAttribute("aria-pressed", String(on));
+  });
   $("demoBalBox").style.display = live ? "none" : "block";
   const w = S.wallets || [];
+  $("walletHead").textContent = live ? "Live wallet — real funds" : "Live wallet (not used in demo)";
   $("walletLine").innerHTML = w.length
-    ? "👛 " + w.map(x => `${x.active ? "▶️ " : ""}${esc(x.name)} <span class="mono">${esc(x.address.slice(0,6))}…${esc(x.address.slice(-4))}</span>`).join(" · ")
+    ? w.map(x => `${esc(x.name)}${x.active ? " (active)" : ""} <span class="mono">${esc(x.address.slice(0,6))}…${esc(x.address.slice(-4))}</span>`).join(" · ")
       + (S.hl_address ? `<br>Hyperliquid (${esc(S.perps_network)}): <span class="mono">${esc(S.hl_address.slice(0,6))}…${esc(S.hl_address.slice(-4))}</span>` : "")
-    : "👛 No wallet yet — demo never requires one. Live wallet generation is in the bot (Wallets → Generate).";
-  $("gatedLine").textContent = "Live features: " + Object.entries(S.gated || {})
-    .map(([k,v]) => `${v ? "✅" : "⛔"} ${k}`).join(" · ")
-    + ` · perps ${S.perps_network}${S.perps_configured ? " ✅" : " ⛔"}`;
+    : "No wallet yet — demo never requires one. Live wallet generation is in the bot (Wallets → Generate).";
+  const lb = S.live_balance;
+  $("walletNote").textContent = !live
+    ? "Demo trades never touch this wallet."
+    : (lb && lb.sol != null
+      ? `Live balance (real funds): ${Number(lb.sol).toLocaleString(undefined,{maximumFractionDigits:6})} SOL${lb.usd != null ? " (~" + fmt$(lb.usd) + ")" : ""} in the active wallet — SOL only, token holdings not included. Updated ${new Date((lb.as_of||0)*1000).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})}. Trade amounts still confirm at the quote step, before anything broadcasts.`
+      : "Live balance unavailable right now. Real amounts appear at the quote + confirm step, before anything broadcasts.");
+  $("gatedLine").textContent = Object.entries(S.gated || {})
+    .map(([k,v]) => `${k.replaceAll("_", " ")}: ${v ? "on" : "off"}`).join(" · ")
+    + ` · perps ${S.perps_network}: ${S.perps_configured ? "on" : "off"}`;
   const poss = S.positions || [];
   const _pv = poss.reduce((a,p)=>a+(p.value||0),0), _pp = poss.reduce((a,p)=>a+(p.pnl||0),0);
   $("posCount").textContent = poss.length ? poss.length + " open · " + fmt$(_pv) + " · PnL " + fmt$(_pp) : "";
@@ -298,31 +367,43 @@ function renderState(){
   const sortedPoss = [...poss].sort((a,b) => (b[sortKey]||0) - (a[sortKey]||0));
   $("positions").innerHTML = poss.length ? sortedPoss.map(p => `
     <div class="position">
-      <div class="top"><span class="sym">$${esc(p.sym)} <span class="mut" style="font-size:12px">[${esc(p.chain_name)}]</span></span>
+      <div class="top"><span class="sym">$${esc(p.sym)} <span class="mut" style="font-size:12px">${esc(p.chain_name)}</span> <span class="paperTag">PAPER</span></span>
       <span class="mult ${cls(p.mult - 1)}">${p.mult.toFixed(2)}x</span></div>
-      <div class="small">Entry ${fmtP(p.avg)} → now ${fmtP(p.price)} · value <b>${fmt$(p.value)}</b> · PnL <b class="${cls(p.pnl)}">${fmt$(p.pnl)}</b></div>
-      <div class="bar"><i style="width:${Math.min(100, p.mult/5*100)}%"></i></div>
-      <div class="rules"><span>🛑 SL 0.50x</span><b class="${p.tp1?"done":""}">🎯 50% @ 2x</b><b class="${p.tp2?"done":""}">🎯 20% @ 5x</b><b class="${p.tp3?"done":""}">🎯 15% @ 10x</b><b class="${p.tp4?"done":""}">🎯 10% @ 25x</b><span>🚀 5% moonbag</span></div>
-      <div class="row" style="margin-top:11px">
-        <button data-sell="25" data-ca="${esc(p.ca)}" data-chain="${esc(p.chain)}">${live?"🔴 LIVE sell":"Sell"} 25%</button>
-        <button data-sell="50" data-ca="${esc(p.ca)}" data-chain="${esc(p.chain)}">${live?"🔴 LIVE sell":"Sell"} 50%</button>
-        <button data-sell="100" data-ca="${esc(p.ca)}" data-chain="${esc(p.chain)}" style="border-color:var(--red);color:var(--red)">${live?"🔴 LIVE sell all":"Sell all"}</button>
-        <button class="ghost" data-load="${esc(p.ca)}" data-chain="${esc(p.chain)}">View</button>
+      <div class="small">Paper entry ${fmtP(p.avg)} → now ${fmtP(p.price)} · paper value <b>${fmt$(p.value)}</b> · paper PnL <b class="${cls(p.pnl)}">${fmt$(p.pnl)}</b></div>
+      <div class="bar" aria-hidden="true"><i style="width:${Math.min(100, p.mult/5*100)}%"></i></div>
+      <div class="rules"><span>SL 0.50x</span><b class="${p.tp1?"done":""}">50% @ 2x</b><b class="${p.tp2?"done":""}">20% @ 5x</b><b class="${p.tp3?"done":""}">15% @ 10x</b><b class="${p.tp4?"done":""}">10% @ 25x</b><span>5% moonbag</span></div>
+      ${live ? `<div class="liveSellBox">
+        <div class="liveSellHead">Live sell — real wallet funds</div>
+        <div class="small" style="margin:4px 0 10px">Sells a % of your wallet holding of $${esc(p.sym)}, not the paper quantity above. Quote + confirm comes first.</div>
+        <div class="row">
+          <button data-sell="25" data-sym="${esc(p.sym)}" data-ca="${esc(p.ca)}" data-chain="${esc(p.chain)}">LIVE sell 25%</button>
+          <button data-sell="50" data-sym="${esc(p.sym)}" data-ca="${esc(p.ca)}" data-chain="${esc(p.chain)}">LIVE sell 50%</button>
+          <button data-sell="100" data-sym="${esc(p.sym)}" data-ca="${esc(p.ca)}" data-chain="${esc(p.chain)}" style="border-color:var(--red);color:var(--red)">LIVE sell all</button>
+        </div>
       </div>
+      <div class="row" style="margin-top:11px"><button class="ghost" data-load="${esc(p.ca)}" data-chain="${esc(p.chain)}">View token</button></div>`
+      : `<div class="row" style="margin-top:11px">
+        <button data-sell="25" data-sym="${esc(p.sym)}" data-ca="${esc(p.ca)}" data-chain="${esc(p.chain)}">Sell 25%</button>
+        <button data-sell="50" data-sym="${esc(p.sym)}" data-ca="${esc(p.ca)}" data-chain="${esc(p.chain)}">Sell 50%</button>
+        <button data-sell="100" data-sym="${esc(p.sym)}" data-ca="${esc(p.ca)}" data-chain="${esc(p.chain)}" style="border-color:var(--red);color:var(--red)">Sell all</button>
+        <button class="ghost" data-load="${esc(p.ca)}" data-chain="${esc(p.chain)}">View token</button>
+      </div>`}
     </div>`).join("")
-    : '<div class="small">No open positions. Load a token above or tap one in Discover.</div>';
+    : '<div class="small">No open demo positions. Load a token in Trade or pick one in Discover.</div>';
   const wl = S.watchlist || [];
   $("watchlist").innerHTML = wl.length ? wl.map(x => `
-    <div class="tok" data-load="${esc(x.ca)}" data-chain="${esc(x.chain)}">
-      <div><div class="nm">$${esc(x.sym)}</div><div class="sm">${esc(x.chain)} · watched @ ${fmtP(x.price)}</div></div>
-      <div class="rt"><button data-unwatch="${esc(x.ca)}">Remove</button></div>
-    </div>`).join("") : '<div class="small">Nothing watched yet — load a token in Trade and tap 👁️ Watch.</div>';
+    <div class="tok">
+      <button class="tokmain" data-load="${esc(x.ca)}" data-chain="${esc(x.chain)}" aria-label="Load $${esc(x.sym)} in Trade">
+        <span class="nm">$${esc(x.sym)}</span><br><span class="sm">${esc(x.chain)} · watched @ ${fmtP(x.price)}</span>
+      </button>
+      <div class="rt"><button data-unwatch="${esc(x.ca)}" aria-label="Remove $${esc(x.sym)} from watchlist">Remove</button></div>
+    </div>`).join("") : '<div class="small">Nothing watched yet — load a token in Trade and tap Watch.</div>';
   const j = S.journal || [];
   $("journal").innerHTML = j.length ? j.map(x => `<div class="jrow">${esc(x)}</div>`).join("")
     : '<div class="small">Trades will land here.</div>';
   const r = S.risk || {};
-  $("riskDesk").innerHTML = `<label style="margin-top:0">🛡️ Risk desk</label>
-    <div style="font-weight:800">${esc(r.verdict || "")}</div>
+  $("riskVerdict").textContent = String(r.verdict || "").replace(/^[^A-Za-z]+/, "");
+  $("riskBody").innerHTML = `
     <div class="kv"><span class="k">Deployed</span><span class="v">${(r.deployed_pct||0).toFixed(0)}% of equity</span>
     <span class="k">Cash buffer</span><span class="v">${(r.cash_pct||0).toFixed(0)}%</span>
     <span class="k">Largest position</span><span class="v">${(r.largest_pct||0).toFixed(0)}%</span>
@@ -334,7 +415,7 @@ function renderState(){
   $("alerts").innerHTML = al.length ? al.map((a,i) => `
     <div class="tok" style="cursor:default"><div><div class="nm">$${esc(a.sym)}</div>
     <div class="sm">${esc(a.dir)} ${fmtP(a.target)}</div></div>
-    <div class="rt"><button data-alert-del="${i}">Remove</button></div></div>`).join("")
+    <div class="rt"><button data-alert-del="${i}" aria-label="Remove $${esc(a.sym)} price alert">Remove</button></div></div>`).join("")
     + '<div class="row" style="margin-top:8px"><button id="alertClear" class="ghost">Clear all alerts</button></div>'
     : '<div class="small">No price alerts. Load a token in Trade and set one.</div>';
   renderBuyBtn();
@@ -344,13 +425,13 @@ function renderBuyBtn(){
   const b = $("buyBtn"); if (!current) return;
   const live = S && S.mode === "live";
   b.className = "buy" + (live ? " live" : "");
-  b.textContent = `${live ? "🔴 LIVE BUY" : "BUY"} ${fmt$(amount)} of $${current.symbol}`;
+  b.textContent = `${live ? "LIVE BUY" : "Demo buy"} ${fmt$(amount)} of $${current.symbol}`;
   const cash = S ? S.cash : 0;
   $("buyNote").textContent = live
-    ? "Live Solana spot only: quote + dry-run first, then you confirm in this app before broadcast. Real funds."
+    ? "Live Solana spot only. Quote + dry-run first, then you confirm here before broadcast. The amount is real USD from your wallet."
     : "Demo fill at live DexScreener price + simulated impact. Auto-sell ladder arms on entry."
       + (cash > 0 ? ` ${fmt$(amount)} is ${(amount/cash*100).toFixed(0)}% of your ${fmt$(cash)} demo cash.` : "")
-      + (amount > cash ? " ⚠️ More than your demo cash — add demo balance or lower the amount." : "");
+      + (amount > cash ? " More than your demo cash — add demo balance or lower the amount." : "");
 }
 async function loadState(){
   if (!initData) { $("equitySub").textContent = "Not signed in via Telegram."; return; }
@@ -361,38 +442,44 @@ function tokenHtml(t){
   const ch = t.price_change || {};
   return `<div class="tok" style="cursor:default">
     ${t.image ? `<img src="${esc(t.image)}" width="38" height="38" loading="lazy" decoding="async" alt="" onerror="this.style.display='none'">` : `<img alt="">`}
-    <div><div class="nm">$${esc(t.symbol)} <span class="mut" style="font-weight:600">${esc(t.name)}</span></div>
+    <div class="mid"><div class="nm">$${esc(t.symbol)} <span class="mut" style="font-weight:600">${esc(t.name)}</span></div>
     <div class="sm mono">${esc(t.ca.slice(0,6))}…${esc(t.ca.slice(-4))} · ${esc(t.chain_name)} · ${esc(t.dex || "")}</div></div>
     <div class="rt"><div class="pr mono">${fmtP(t.price)}</div><div class="chg ${cls(ch.h1||0)}">${pct(ch.h1||0)} 1h</div></div></div>
     <div class="kv">
       <span class="k">Market cap</span><span class="v">${fmtBig(t.mcap||0)}</span>
       <span class="k">Liquidity</span><span class="v">${fmtBig(t.liquidity||0)}</span>
       <span class="k">5m / 1h / 24h</span><span class="v"><span class="${cls(ch.m5||0)}">${pct(ch.m5||0)}</span> · <span class="${cls(ch.h1||0)}">${pct(ch.h1||0)}</span> · <span class="${cls(ch.h24||0)}">${pct(ch.h24||0)}</span></span>
-      <span class="k">Txns 1h (B/S)</span><span class="v">${t.buys_1h||0} / ${t.sells_1h||0}</span>
-      <span class="k">Volume 24h</span><span class="v">${fmtBig(t.volume_24h||0)}</span>
-      <span class="k">CA (tap row to copy)</span><span class="v mono" id="caCopy" style="cursor:pointer">${esc(t.ca)}</span>
+      <span class="k">Age</span><span class="v">${t.age_hours==null?"—":t.age_hours<1?Math.round(t.age_hours*60)+"m":t.age_hours<48?t.age_hours.toFixed(1)+"h":(t.age_hours/24).toFixed(1)+"d"}</span>
     </div>
     <div style="margin-top:12px"><span class="pill">${esc(t.risk_label||"")} risk · ${t.risk_score??"—"}/100</span>
-    <div class="riskbar"><i style="width:${t.risk_score||0}%;background:${(t.risk_score||0)>=55?"var(--red)":(t.risk_score||0)>=35?"var(--amb)":"var(--grn)"}"></i></div>
-    <div class="small">${(t.risk_reasons||[]).length ? "⚠️ " + t.risk_reasons.map(esc).join(" · ") : "No pair-level red flags. Still check holders/authority in bot intel."}</div>
-    <div class="kv"><span class="k">Age</span><span class="v">${t.age_hours==null?"—":t.age_hours<1?Math.round(t.age_hours*60)+"m":t.age_hours<48?t.age_hours.toFixed(1)+"h":(t.age_hours/24).toFixed(1)+"d"}</span>
-    <span class="k">Liquidity / mcap</span><span class="v">${t.liq_mcap_pct==null?"—":t.liq_mcap_pct+"%"}</span>
-    <span class="k">Buy pressure 1h</span><span class="v">${t.buy_pressure_pct==null?"—":t.buy_pressure_pct+"% buys"}</span>
-    <span class="k">Volume / liquidity</span><span class="v">${t.vol_liq_ratio==null?"—":t.vol_liq_ratio+"x"}</span></div></div>
-    ${t.liquidity < 15000 ? '<div class="warn mid">⚠️ Thin liquidity — heavy slippage / exit risk.</div>' : ""}
-    ${t.url ? `<div class="small" style="margin-top:8px"><a href="${esc(t.url)}" target="_blank" rel="noopener">DexScreener chart ↗</a></div>` : ""}`;
+    <div class="riskbar" aria-hidden="true"><i style="width:${t.risk_score||0}%;background:${(t.risk_score||0)>=55?"var(--red)":(t.risk_score||0)>=35?"var(--amb)":"var(--grn)"}"></i></div>
+    <div class="small">${(t.risk_reasons||[]).length ? "Risk flags: " + t.risk_reasons.map(esc).join(" · ") : "No pair-level red flags. Still check holders/authority in bot intel."}</div></div>
+    ${t.liquidity < 15000 ? '<div class="warn mid">Thin liquidity — heavy slippage / exit risk.</div>' : ""}
+    <details style="margin-top:4px"><summary>More pair data</summary>
+    <div class="kv">
+      <span class="k">Txns 1h (B/S)</span><span class="v">${t.buys_1h||0} / ${t.sells_1h||0}</span>
+      <span class="k">Volume 24h</span><span class="v">${fmtBig(t.volume_24h||0)}</span>
+      <span class="k">Liquidity / mcap</span><span class="v">${t.liq_mcap_pct==null?"—":t.liq_mcap_pct+"%"}</span>
+      <span class="k">Buy pressure 1h</span><span class="v">${t.buy_pressure_pct==null?"—":t.buy_pressure_pct+"% buys"}</span>
+      <span class="k">Volume / liquidity</span><span class="v">${t.vol_liq_ratio==null?"—":t.vol_liq_ratio+"x"}</span>
+      <span class="k">Contract</span><span class="v mono">${esc(t.ca)}</span>
+    </div></details>
+    <div class="row" style="margin-top:4px">
+      <button class="ghost" id="caCopy">Copy CA</button>
+      ${t.url ? `<a class="chartlink" href="${esc(t.url)}" target="_blank" rel="noopener">DexScreener chart</a>` : ""}
+    </div>`;
 }
 async function loadToken(query, chain){
   $("tokenBox").innerHTML = skeletonRows(2);
   const d = await api("token", {query, chain: chain || ""});
   if (d.results && d.results.length && !d.token) {
     $("tokenBox").innerHTML = d.results.map(t => `
-      <div class="tok" data-load="${esc(t.ca)}" data-chain="${esc(t.chain)}">
+      <button class="tok tokbtn" data-load="${esc(t.ca)}" data-chain="${esc(t.chain)}" aria-label="Load $${esc(t.symbol)} on ${esc(t.chain_name)}">
         ${t.image ? `<img src="${esc(t.image)}" width="38" height="38" loading="lazy" decoding="async" alt="" onerror="this.style.display='none'">` : `<img alt="">`}
-        <div><div class="nm">$${esc(t.symbol)} <span class="mut" style="font-weight:600">${esc(t.name)}</span></div>
-        <div class="sm">${esc(t.chain_name)} · MC ${fmtBig(t.mcap||0)} · Liq ${fmtBig(t.liquidity||0)}</div></div>
-        <div class="rt"><div class="pr mono">${fmtP(t.price)}</div><div class="chg ${cls((t.price_change||{}).h1||0)}">${pct((t.price_change||{}).h1||0)} 1h</div></div>
-      </div>`).join("");
+        <span class="mid"><span class="nm">$${esc(t.symbol)} <span class="mut" style="font-weight:600">${esc(t.name)}</span></span><br>
+        <span class="sm">${esc(t.chain_name)} · MC ${fmtBig(t.mcap||0)} · Liq ${fmtBig(t.liquidity||0)}</span></span>
+        <span class="rt"><span class="pr mono">${fmtP(t.price)}</span><br><span class="chg ${cls((t.price_change||{}).h1||0)}">${pct((t.price_change||{}).h1||0)} 1h</span></span>
+      </button>`).join("");
     $("tradeBox").style.display = "none"; bindDynamic(); return;
   }
   current = d.token;
@@ -420,11 +507,11 @@ function renderFeed(){
     else if (sk === "change") list.sort((a,b)=>(((b.price_change||{}).h1)||0)-(((a.price_change||{}).h1)||0));
     else if (sk === "risk") list.sort((a,b)=>(a.risk_score??99)-(b.risk_score??99));
     $("trending").innerHTML = list.length ? list.map(t => `
-      <div class="tok" data-load="${esc(t.ca)}" data-chain="${esc(t.chain)}">
+      <button class="tok tokbtn" data-load="${esc(t.ca)}" data-chain="${esc(t.chain)}" aria-label="Load $${esc(t.symbol)} on ${esc(t.chain_name)}">
         ${t.image ? `<img src="${esc(t.image)}" width="38" height="38" loading="lazy" decoding="async" alt="" onerror="this.style.display='none'">` : `<img alt="">`}
-        <div><div class="nm">$${esc(t.symbol)}</div><div class="sm">${esc(t.chain_name)} · MC ${fmtBig(t.mcap||0)} · Liq ${fmtBig(t.liquidity||0)} · ${esc(t.risk_label||"")} ${t.risk_score??""}</div></div>
-        <div class="rt"><div class="pr mono">${fmtP(t.price)}</div><div class="chg ${cls((t.price_change||{}).h1||0)}">${pct((t.price_change||{}).h1||0)} 1h</div></div>
-      </div>`).join("") : '<div class="small">No pairs match.</div>';
+        <span class="mid"><span class="nm">$${esc(t.symbol)} <span class="mut" style="font-weight:600;font-size:12px">${esc(t.risk_label||"")} risk ${t.risk_score??""}</span></span><span class="sm">${esc(t.chain_name)} · MC ${fmtBig(t.mcap||0)} · Liq ${fmtBig(t.liquidity||0)}</span></span>
+        <span class="rt"><span class="pr mono">${fmtP(t.price)}</span><br><span class="chg ${cls((t.price_change||{}).h1||0)}">${pct((t.price_change||{}).h1||0)} 1h</span></span>
+      </button>`).join("") : '<div class="small">No pairs match.</div>';
     bindDynamic();
 }
 function bindDynamic(){
@@ -436,11 +523,11 @@ function bindDynamic(){
   }));
   document.querySelectorAll("[data-sell]").forEach(el => el.onclick = () => guard(async () => {
     const live = S && S.mode === "live";
-    if (!(await confirmBox(live ? `🔴 LIVE sell ${el.dataset.sell}% of your wallet holdings of this token?\n\nThe position card is your demo book; a live sell acts on real wallet funds and still needs the quote + confirm step.` : `Sell ${el.dataset.sell}% of this demo position?`))) return;
+    if (!(await confirmBox(live ? `LIVE sell ${el.dataset.sell}% of your wallet holdings of $${el.dataset.sym || "this token"}?\n\nThe position card is your paper book; a live sell acts on real wallet funds and still needs the quote + confirm step.` : `Sell ${el.dataset.sell}% of this demo (paper) position in $${el.dataset.sym || "this token"}?`))) return;
     const d = await api("sell", {ca: el.dataset.ca, chain: el.dataset.chain, pct: +el.dataset.sell});
     if (d.need_confirm) {
       resultBox(d.message, "mid");
-      if (await confirmBox(d.message + "\n\n✅ Confirm trade?")) {
+      if (await confirmBox(d.message + "\n\nConfirm trade?")) {
         const c = await api("confirm_trade");
         resultBox(c.message, "good"); toast("Done"); haptic();
       } else { await api("cancel_pending"); resultBox("Cancelled — nothing sent.", "mid"); }
@@ -468,7 +555,9 @@ document.querySelectorAll("[data-nav]").forEach(b => b.onclick = () => {
 document.querySelectorAll("[data-pctcash]").forEach(b => b.onclick = () => {
   if (!S) { toast("Open in Telegram first"); return; }
   amount = Math.max(0.01, Math.round(S.cash * (+b.dataset.pctcash) / 100 * 100) / 100);
-  $("amtCustom").value = amount; renderBuyBtn(); toast("Size " + fmt$(amount));
+  $("amtCustom").value = amount;
+  document.querySelectorAll("#amtPresets button").forEach(x => { x.classList.remove("on"); x.setAttribute("aria-pressed", "false"); });
+  renderBuyBtn(); toast("Size " + fmt$(amount) + " of demo cash");
 });
 $("watchBtn").onclick = () => guard(async () => {
   if (!current) return;
@@ -492,19 +581,25 @@ $("caGo").onclick = () => guard(async () => { const q = $("caInput").value.trim(
 $("caInput").addEventListener("keydown", e => { if (e.key === "Enter") $("caGo").click(); });
 document.querySelectorAll("#amtPresets button").forEach(b => b.onclick = () => {
   amount = +b.dataset.amt;
-  document.querySelectorAll("#amtPresets button").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll("#amtPresets button").forEach(x => {
+    x.classList.toggle("on", x === b); x.setAttribute("aria-pressed", String(x === b));
+  });
   renderBuyBtn();
 });
-$("amtCustom").addEventListener("input", e => { const v = parseFloat(e.target.value); if (v > 0) { amount = v; renderBuyBtn(); } });
+$("amtCustom").addEventListener("input", e => { const v = parseFloat(e.target.value); if (v > 0) {
+  amount = v;
+  document.querySelectorAll("#amtPresets button").forEach(x => { x.classList.remove("on"); x.setAttribute("aria-pressed", "false"); });
+  renderBuyBtn();
+} });
 $("buyBtn").onclick = () => guard(async () => {
   if (!current) return;
   if (!initData) { toast("Open in Telegram to trade"); return; }
   const live = S && S.mode === "live";
-  if (!(await confirmBox(`${live ? "🔴 LIVE BUY" : "Demo buy"} ${fmt$(amount)} of $${current.symbol} on ${current.chain_name}?`))) return;
+  if (!(await confirmBox(`${live ? "LIVE BUY (real funds)" : "Demo buy (paper)"} ${fmt$(amount)} of $${current.symbol} on ${current.chain_name}?`))) return;
   const d = await api("buy", {ca: current.ca, chain: current.chain, usd: amount});
   if (d.need_confirm) {
     resultBox(d.message, "mid");
-    if (await confirmBox(d.message + "\n\n✅ Confirm trade?")) {
+    if (await confirmBox(d.message + "\n\nConfirm trade?")) {
       const c = await api("confirm_trade");
       resultBox(c.message, "good"); toast("Done"); haptic();
       if (c.state) { S = c.state; renderState(); }
@@ -523,21 +618,28 @@ $("addBtn").onclick = () => guard(async () => {
   const d = await api("addbalance", {usd: v});
   S = d.state; renderState(); toast(d.message);
 });
-$("modeBadge").onclick = () => guard(async () => {
-  if (!initData) { toast("Open in Telegram to switch modes"); return; }
-  const live = S && S.mode === "live";
-  if (live) {
-    const d = await api("mode", {target: "demo"});
-    S = d.state; renderState(); toast(d.message);
-  } else {
-    if (!(await confirmBox("🔴 Switch to LIVE mode?\n\nReal money will be at risk. Every trade still needs a confirm step before broadcast. Never send private keys or seed phrases."))) return;
-    const d = await api("mode", {target: "live", confirm: true});
-    S = d.state; renderState(); toast(d.message); haptic("warning");
-  }
-});
+function setMode(target){
+  return guard(async () => {
+    if (!initData) { toast("Open in Telegram to switch modes"); return; }
+    const live = S && S.mode === "live";
+    if ((target === "live") === !!live) return;  // already in that mode
+    if (target === "demo") {
+      const d = await api("mode", {target: "demo"});
+      S = d.state; renderState(); toast(d.message);
+    } else {
+      if (!(await confirmBox("Switch to LIVE mode?\n\nReal money will be at risk. Every trade still needs a confirm step before broadcast. Never send private keys or seed phrases."))) return;
+      const d = await api("mode", {target: "live", confirm: true});
+      S = d.state; renderState(); toast(d.message); haptic("warning");
+    }
+  });
+}
+$("modeDemo").onclick = () => setMode("demo");
+$("modeLive").onclick = () => setMode("live");
 document.querySelectorAll("[data-feed]").forEach(b => b.onclick = () => {
   feed = b.dataset.feed;
-  document.querySelectorAll("[data-feed]").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll("[data-feed]").forEach(x => {
+    x.classList.toggle("on", x === b); x.setAttribute("aria-pressed", String(x === b));
+  });
   loadFeed();
 });
 $("refreshBtn").onclick = () => guard(async () => { await loadState(); await loadFeed(); toast("Refreshed"); });
