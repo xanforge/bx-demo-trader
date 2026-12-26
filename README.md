@@ -4,6 +4,33 @@
 
 Trojan/Maestro-style multi-chain trading bot with two modes: **🟢 Demo** (default, paper trading) and **🔴 Live** (✅ Confirm LIVE button + generated/imported encrypted wallet + ✅ Confirm button per trade; never paste keys/seed phrases in chat — import uses a one-time secure HTTPS page, export is ephemeral auto-delete). **Live is configured**: Solana spot via Jupiter, Hyperliquid perps **mainnet** (capped $100 notional / 5x isolated), withdraw, bridge, multi-wallet, live limit/DCA/copy/sniper/anti-rug — all env-gated, capped and button-confirmed, with no fake fills. Demo trades are clearly labelled paper. Prices/intel from DexScreener, rug data from RugCheck/GoPlus. Health: https://bx-trader.onrender.com/health
 
+## Upgrade 2026-12-26 (round 2) — restore hardening, alerts, watchlist
+- **Backup restore can no longer brick a book.** `/restore` validates
+  and sanitizes the file before applying anything: malformed core
+  balances reject the whole file with the current book untouched,
+  nested positions/watchlist/alerts/history keep only structurally
+  sane entries (capped), settings/stats keep only known numeric
+  fields, and wallet records are never restored. Wrong-typed legacy
+  state self-heals on load instead of crashing every screen.
+- **CSV exports are spreadsheet-safe.** `/export`, `/tax` and admin
+  exports use proper CSV quoting and neutralise formula injection
+  from attacker-controlled token symbols/names; numbers stay numbers.
+- **Price alerts:** target must be > $0, duplicates refused, cap
+  20 per book (chat + Mini App), `/alerts` lists numbered alerts and
+  `/alerts remove <n>` removes one (previously clear-all only).
+  Malformed alert entries are dropped by the checker instead of
+  killing the background loop.
+- **Watchlist is live:** `/watchlist` shows current price, % move
+  from baseline and distance to the ±20% trigger, with an explicit
+  feed-unavailable note per stale entry. Watchlist capped at 30
+  (chat, button and Mini App; re-watching refreshes the baseline).
+- **Labels:** History and Trade Review headers now carry the same
+  demo-book label as Balance/Positions — never a bare LIVE header
+  over paper numbers.
+- Selftest 477/477 with `cryptography` installed; unit tests in
+  `tests/` 25/25. No caps changed, no fee collection, no real
+  trade exercised.
+
 ## Upgrade 2026-12-26 — book labelling, onboarding, duplicate taps
 - **Demo book is never labelled as live money.** Balance, Positions,
   Journal, Risk Desk, Review, Size and Portfolio always show the demo

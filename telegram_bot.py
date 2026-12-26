@@ -111,6 +111,10 @@ def is_admin(user_id):
     except (TypeError, ValueError):
         return False
 SLIPPAGE = 0.15           # max simulated price impact
+# Background loop price-checks every watch/alert entry each cycle;
+# caps keep one book from burning the shared feed budget.
+MAX_WATCHLIST = 30
+MAX_PRICE_ALERTS = 20
 RUG_FETCH = True          # external rug APIs; selftest turns this off
 
 # chainId (DexScreener) -> display + simulated fee per trade.
@@ -1385,8 +1389,22 @@ def fresh_user():
 
 def user(state, chat_id):
     u = state.setdefault(str(chat_id), fresh_user())
+    if not isinstance(u, dict):
+        u = state[str(chat_id)] = fresh_user()
     for k, v in fresh_user().items():
         u.setdefault(k, v)
+    # Self-heal wrong-typed containers (corrupt restore / legacy state)
+    # instead of crashing every screen for that user forever.
+    for _k in ("positions", "watchlist", "settings", "tags", "stats"):
+        if not isinstance(u.get(_k), dict):
+            u[_k] = fresh_user()[_k]
+    for _k in ("orders", "history", "journal", "price_alerts",
+               "whales", "calls", "notes", "perps"):
+        if not isinstance(u.get(_k), list):
+            u[_k] = []
+    for _k in ("cash", "start", "amount", "realized", "fees"):
+        if not _finite(u.get(_k)):
+            u[_k] = fresh_user()[_k]
     if u["settings"].get("pnl_display") not in PNL_DISPLAYS \
             and u["settings"].get("pnl_mode") in ("pct", "x"):
         # Legacy amount+% / amount+x state: keep only the growth choice.
@@ -2723,15 +2741,64 @@ def leaderboard_text(state, chat_id):
     return "\n".join(lines)
 
 
+def _watch_add(u, p):
+    """Add/refresh a watchlist entry with cap. Returns (ok, message).
+    Re-watching an already-watched token refreshes its baseline and
+    never counts against the cap."""
+    chain = p["chainId"]
+    ca = norm_ca(chain, p["baseToken"]["address"])
+    key = pos_key(chain, ca)
+    wl = u.setdefault("watchlist", {})
+    if key not in wl and len(wl) >= MAX_WATCHLIST:
+        return False, (f"👁️ Watchlist full ({MAX_WATCHLIST}). "
+                       "/unwatch <CA> to make room.")
+    wl[key] = {"sym": p["baseToken"]["symbol"], "chain": chain,
+               "ca": ca, "price": float(p["priceUsd"])}
+    return True, (f"👁️ Watching ${p['baseToken']['symbol']} "
+                  f"[{chain_name(chain)}] @ ${float(p['priceUsd']):.6g} "
+                  f"— alert at ±20%. ({len(wl)}/{MAX_WATCHLIST})")
+
+
 def watchlist_text(u):
-    if not u["watchlist"]:
+    wl = u.get("watchlist") or {}
+    if not wl:
         return ("👁️ Watchlist empty.\n/watch <CA> — alert on ±20% move.\n"
                 "Paste a CA anytime for a card + Buy buttons.")
-    lines = ["👁️ Watchlist (alerts at ±20% from baseline)"]
-    for w in u["watchlist"].values():
-        lines.append(f"${w['sym']} [{CHAINS[w['chain']]['name']}] "
-                     f"base ${w['price']:.6g}\n  " + code(w["ca"]))
-    lines.append("/unwatch <CA> to remove.")
+    lines = [f"👁️ Watchlist ({len(wl)}/{MAX_WATCHLIST} · alerts at "
+             "±20% from baseline)"]
+    stale = 0
+    items = list(wl.values())
+    for w in items[:15]:
+        if not isinstance(w, dict):
+            continue
+        sym = str(w.get("sym", "?"))[:16]
+        base = w.get("price") or 0
+        head = f"${sym} [{chain_name(w.get('chain', ''))}]"
+        price = None
+        try:
+            p = best_pair(w.get("ca", ""), chain=w.get("chain"))
+            if p:
+                price = float(p["priceUsd"])
+        except Exception:
+            price = None
+        if price and _finite(price) and base:
+            move = (price / base - 1) * 100
+            trig = float(w.get("alert_pct", 20) or 20)
+            away = max(0.0, trig - abs(move))
+            lines.append(f"{head} ${price:.6g} · {move:+.1f}% from "
+                         f"base ${base:.6g} · {away:.0f}% to alert")
+        else:
+            stale += 1
+            lines.append(f"{head} base ${base:.6g} · price "
+                         "unavailable (feed hiccup)")
+        lines.append("  " + code(str(w.get("ca", ""))))
+    if len(items) > 15:
+        lines.append(f"+{len(items) - 15} more watched — /unwatch "
+                     "<CA> to trim.")
+    if stale:
+        lines.append(f"⚠️ {stale} price(s) unavailable right now; "
+                     "alerts still run in the background.")
+    lines.append("/unwatch <CA> to remove · /alerts for price alerts.")
     return "\n".join(lines)
 
 
@@ -2779,12 +2846,36 @@ def apply_preset(u, name):
     return f"⚙️ Optional preset applied: {p['label']}"
 
 
+def _csv_safe(v):
+    """Spreadsheet-safe cell: quote via csv module at write time and
+    neutralise formula injection (token symbols/names are attacker-
+    controlled strings from DexScreener)."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return v  # numbers stay numbers (negative PnL included)
+    s = "" if v is None else str(v)
+    if s[:1] in ("=", "+", "-", "@", "\t", "\r"):
+        s = "'" + s
+    return s
+
+
+def _csv_text(header, rows):
+    import csv, io
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(header)
+    for r in rows:
+        w.writerow([_csv_safe(v) for v in r])
+    return buf.getvalue()
+
+
 def export_csv(u):
-    rows = ["timestamp,side,symbol,chain,ca,usd,price,pnl,fee"]
-    for h in u["history"]:
-        rows.append(f"{h['t']},{h['side']},{h['sym']},{h['chain']},"
-                    f"{h['ca']},{h['usd']},{h['price']},{h['pnl']},{h['fee']}")
-    return "\n".join(rows) + "\n"
+    return _csv_text(
+        ["timestamp", "side", "symbol", "chain", "ca", "usd",
+         "price", "pnl", "fee"],
+        [[h.get("t", ""), h.get("side", ""), h.get("sym", ""),
+          h.get("chain", ""), h.get("ca", ""), h.get("usd", ""),
+          h.get("price", ""), h.get("pnl", ""), h.get("fee", "")]
+         for h in (u.get("history") or []) if isinstance(h, dict)])
 
 
 def next_order_id(u):
@@ -2931,28 +3022,37 @@ def admin_activity(state, limit=15):
 
 def admin_export_csv(state, kind="users"):
     if kind == "trades":
-        rows = ["timestamp,user_id,name,username,side,symbol,chain,ca,usd,price,pnl,fee"]
+        rows = []
         for r in admin_rows(state):
             u = r["u"]
             for h in u.get("history", []):
-                rows.append(
-                    f"{h.get('t','')},{r['id']},{(u.get('name') or '').replace(',', ' ')},"
-                    f"{u.get('username','')},{h['side']},{h['sym']},{h['chain']},"
-                    f"{h['ca']},{h['usd']},{h['price']},{h['pnl']},{h['fee']}")
-        return "\n".join(rows) + "\n"
-    rows = ["user_id,name,username,equity,cash,pnl,realized,fees,buys,sells,"
-            "wins,losses,open_positions,referrals,first_seen,last_seen,messages"]
+                if not isinstance(h, dict):
+                    continue
+                rows.append([h.get("t", ""), r["id"], u.get("name") or "",
+                             u.get("username", ""), h.get("side", ""),
+                             h.get("sym", ""), h.get("chain", ""),
+                             h.get("ca", ""), h.get("usd", ""),
+                             h.get("price", ""), h.get("pnl", ""),
+                             h.get("fee", "")])
+        return _csv_text(
+            ["timestamp", "user_id", "name", "username", "side",
+             "symbol", "chain", "ca", "usd", "price", "pnl", "fee"], rows)
+    rows = []
     for r in admin_rows(state):
-        u, st = r["u"], r["u"]["stats"]
-        rows.append(
-            f"{r['id']},{(u.get('name') or '').replace(',', ' ')},"
-            f"{u.get('username','')},{r['equity']:.2f},{u['cash']:.2f},"
-            f"{r['pnl']:.2f},{u.get('realized', 0):.2f},{u.get('fees', 0):.4f},"
-            f"{st.get('buys', 0)},{st.get('sells', 0)},{st.get('wins', 0)},"
-            f"{st.get('losses', 0)},{len(u['positions'])},"
-            f"{u.get('referrals', 0)},{u.get('first_seen') or ''},"
-            f"{u.get('last_seen') or ''},{u.get('messages', 0)}")
-    return "\n".join(rows) + "\n"
+        u, st = r["u"], r["u"].get("stats") or {}
+        rows.append([r["id"], u.get("name") or "", u.get("username", ""),
+                     f"{r['equity']:.2f}", f"{u.get('cash', 0):.2f}",
+                     f"{r['pnl']:.2f}", f"{u.get('realized', 0):.2f}",
+                     f"{u.get('fees', 0):.4f}", st.get("buys", 0),
+                     st.get("sells", 0), st.get("wins", 0),
+                     st.get("losses", 0), len(u.get("positions") or {}),
+                     u.get("referrals", 0), u.get("first_seen") or "",
+                     u.get("last_seen") or "", u.get("messages", 0)])
+    return _csv_text(
+        ["user_id", "name", "username", "equity", "cash", "pnl",
+         "realized", "fees", "buys", "sells", "wins", "losses",
+         "open_positions", "referrals", "first_seen", "last_seen",
+         "messages"], rows)
 
 
 def handle_admin(state, user_id, args, raw_text=""):
@@ -3243,7 +3343,8 @@ def review_view(u):
     else:
         coach = "Roughly breakeven process — one cleaner entry rule beats more trades."
     lines = [
-        f"🔍 Trade review — {len(closed)} closed · win rate {winrate:.0f}% "
+        f"🔍 Trade review · {book_label(u)} — {len(closed)} closed · "
+        f"win rate {winrate:.0f}% "
         f"({len(wins)}W/{len(losses)}L) · realized ${sum(pnls):+,.2f}",
         f"Expectancy ${expectancy:+,.2f}/trade · profit factor {pf} · "
         f"payoff {payoff}",
@@ -6343,6 +6444,7 @@ HELP = ("✦ BX Trader — multi-chain trading bot.\n"
         "/profile — rank, win rate, streak, PnL\n"
         "/leaderboard — demo equity board\n"
         "/watch <CA> · /watchlist · /unwatch <CA> — ±20% move alerts\n"
+        "/alertprice <CA> <price> · /alerts · /alerts remove <n>\n"
         "/limit buy <CA> <usd> <price> · /limit sell <CA> <pct> <price>\n"
         "/dca <CA> <usd> <everyMinutes> <count> · /orders · /cancel <id>\n"
         "/preset — optional Safe/Sniper/Degen/Whale presets\n"
@@ -6749,21 +6851,17 @@ def _handle_inner(state, chat_id, text, name=None, user_id=None, username=None):
         p = best_pair(args[0], chain=chain)
         if not p:
             return "No pair found for that CA on supported chains.", MAIN_KB
-        chain = p["chainId"]
-        ca = norm_ca(chain, p["baseToken"]["address"])
-        u["watchlist"][pos_key(chain, ca)] = {
-            "sym": p["baseToken"]["symbol"], "chain": chain, "ca": ca,
-            "price": float(p["priceUsd"])}
-        return (f"👁️ Watching ${p['baseToken']['symbol']} "
-                f"[{chain_name(chain)}] @ ${float(p['priceUsd']):.6g} — "
-                f"alert at ±20%."), MAIN_KB
+        _ok, _msg = _watch_add(u, p)
+        return _msg, MAIN_KB
     if cmd == "/watchlist":
         return watchlist_text(u), MAIN_KB
     if cmd == "/unwatch":
         if not args:
             return "Usage: /unwatch <CA>", MAIN_KB
         for key in list(u["watchlist"]):
-            if u["watchlist"][key]["ca"].lower() == args[0].lower():
+            _w = u["watchlist"][key]
+            if isinstance(_w, dict) and str(_w.get("ca", "")).lower() \
+                    == args[0].lower():
                 del u["watchlist"][key]
                 return "👁️ Removed from watchlist.", MAIN_KB
         return "Not on your watchlist.", MAIN_KB
@@ -7127,14 +7225,8 @@ def _handle_callback_inner(state, chat_id, data, user_id=None, username=None):
         p = best_pair(key) if key else None
         if not p:
             return "No pair found to watch.", MAIN_KB
-        chain = p["chainId"]
-        ca = norm_ca(chain, p["baseToken"]["address"])
-        u["watchlist"][pos_key(chain, ca)] = {
-            "sym": p["baseToken"]["symbol"], "chain": chain, "ca": ca,
-            "price": float(p["priceUsd"])}
-        return (f"👁️ Watching ${p['baseToken']['symbol']} "
-                f"[{chain_name(chain)}] @ ${float(p['priceUsd']):.6g} "
-                f"— alert at ±20%."), MAIN_KB
+        _ok, _msg = _watch_add(u, p)
+        return _msg, MAIN_KB
     if data.startswith("buy:"):
         _, amt, key = data.split(":", 2)
         if key == "@last":
@@ -8637,7 +8729,9 @@ def _process_update_inner(state, upd):
                 save_state(state)
             send(chat, "♻️ Backup restored — demo book + settings. "
                  "Wallets unchanged." if ok else
-                 "♻️ That file is not a BX backup (/backup exports one).",
+                 "♻️ Restore rejected — not a valid BX backup, or "
+                 "its balances are malformed. Your current book is "
+                 "unchanged. /backup exports a valid file.",
                  MAIN_KB)
         except Exception as e:
             print("restore failed:", type(e).__name__, flush=True)
@@ -9181,15 +9275,10 @@ def _app_api_inner(state, payload):
                     if not p:
                         return 404, {"ok": False,
                                      "error": "No pair found to watch."}
-                    ch_id = p["chainId"]
-                    wca = norm_ca(ch_id, p["baseToken"]["address"])
-                    u["watchlist"][pos_key(ch_id, wca)] = {
-                        "sym": p["baseToken"]["symbol"], "chain": ch_id,
-                        "ca": wca, "price": float(p["priceUsd"])}
-                    result = {"ok": True,
-                              "message": (f"👁️ Watching "
-                                          f"${p['baseToken']['symbol']} "
-                                          "— alert at ±20%."),
+                    _ok, _msg = _watch_add(u, p)
+                    if not _ok:
+                        return 400, {"ok": False, "error": _msg}
+                    result = {"ok": True, "message": _msg,
                               "state": app_state_payload(u)}
             elif action in ("alert", "alert_remove", "alert_clear"):
                 if action == "alert_clear":
@@ -9223,10 +9312,23 @@ def _app_api_inner(state, payload):
                                      "error": "Pick a token + target > $0."}
                     price = float(p["priceUsd"])
                     direction = "above" if target >= price else "below"
-                    u.setdefault("price_alerts", []).append({
-                        "ca": norm_ca(p["chainId"],
-                                      p["baseToken"]["address"]),
-                        "chain": p["chainId"],
+                    _alerts = u.setdefault("price_alerts", [])
+                    _ca = norm_ca(p["chainId"],
+                                  p["baseToken"]["address"])
+                    if any(isinstance(a, dict) and a.get("ca") == _ca
+                           and a.get("chain") == p["chainId"]
+                           and a.get("target") == target
+                           for a in _alerts):
+                        return 400, {"ok": False,
+                                     "error": "That alert already "
+                                              "exists."}
+                    if len(_alerts) >= MAX_PRICE_ALERTS:
+                        return 400, {"ok": False,
+                                     "error": f"Alert limit reached "
+                                              f"({MAX_PRICE_ALERTS}). "
+                                              "Remove one first."}
+                    _alerts.append({
+                        "ca": _ca, "chain": p["chainId"],
                         "sym": p["baseToken"]["symbol"],
                         "target": target, "dir": direction})
                     result = {"ok": True,
@@ -9774,17 +9876,21 @@ def bundler_score(pair, intel=None):
 
 def tax_csv(u, year=None):
     """FIFO-ish realized lots from history (estimate, not tax advice)."""
-    rows = ["date,symbol,chain,side,usd,price,pnl_usd,fee_usd,sig"]
+    rows = []
     for h in u.get("history", []):
-        t = h.get("t") or 0
-        if year and time.gmtime(t).tm_year != year:
+        if not isinstance(h, dict):
             continue
-        rows.append(",".join(str(x) for x in (
+        t = h.get("t") or 0
+        if year and (not t or time.gmtime(t).tm_year != year):
+            continue
+        rows.append([
             time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t)) if t else "",
             h.get("sym", ""), h.get("chain", ""), h.get("side", ""),
             h.get("usd", 0), h.get("price", 0), h.get("pnl", 0),
-            h.get("fee", 0), h.get("sig", ""))))
-    return "\n".join(rows) + "\n"
+            h.get("fee", 0), h.get("sig", "")])
+    return _csv_text(
+        ["date", "symbol", "chain", "side", "usd", "price",
+         "pnl_usd", "fee_usd", "sig"], rows)
 
 
 def history_view(u, limit=15):
@@ -9795,7 +9901,7 @@ def history_view(u, limit=15):
     def pnl_since(days):
         return sum(h.get("pnl", 0) for h in hist
                    if now - (h.get("t") or 0) < days * 86400)
-    lines = [f"🧾 History · {mode_label(u)} · {len(hist)} trades",
+    lines = [f"🧾 History · {book_label(u)} · {len(hist)} trades",
              f"Realized PnL: 24h ${pnl_since(1):+,.2f} · "
              f"7d ${pnl_since(7):+,.2f} · 30d ${pnl_since(30):+,.2f} · "
              f"all ${sum(h.get('pnl', 0) for h in hist):+,.2f}"]
@@ -9821,18 +9927,134 @@ def backup_payload(u, chat_id):
             "user": {k: u.get(k) for k in keys}}
 
 
+def _clean_num(v, lo=None, hi=None):
+    """Finite float within bounds, else None. Booleans rejected."""
+    if isinstance(v, bool) or not _finite(v):
+        return None
+    v = float(v)
+    if lo is not None and v < lo:
+        return None
+    if hi is not None and v > hi:
+        return None
+    return v
+
+
 def restore_payload(u, data):
+    """Restore a /backup file. Validated + sanitized + atomic: a
+    malformed or hand-edited file must never brick the book (wrong
+    types used to crash every screen) or smuggle absurd balances.
+    Core money fields invalid -> reject whole file, book untouched.
+    Nested entries are kept only if structurally sane. Wallet
+    records are never in backups and never restored."""
     if not isinstance(data, dict) or data.get("bx_backup") != 1:
         return False
-    src = data.get("user") or {}
-    keys = ("cash", "start", "amount", "positions", "journal",
-            "realized", "fees", "watchlist", "orders", "history",
-            "settings", "calls", "notes", "tags", "xp", "language",
-            "card_theme", "price_alerts", "whales", "slippage_pct",
-            "trail_pct", "breakeven", "antirug", "wick", "stats")
-    for k in keys:
-        if k in src:
-            u[k] = src[k]
+    srcd = data.get("user")
+    if not isinstance(srcd, dict):
+        return False
+    cash = _clean_num(srcd.get("cash"), 0, 10_000_000)
+    start = _clean_num(srcd.get("start"), 0, 10_000_000)
+    amount = _clean_num(srcd.get("amount"), 0.01, 1_000_000)
+    if cash is None or start is None or amount is None:
+        return False
+    clean = {"cash": cash, "start": start, "amount": amount}
+    for k in ("realized", "fees"):
+        v = _clean_num(srcd.get(k), -10_000_000, 10_000_000)
+        if v is not None:
+            clean[k] = v
+    # Positions: dict of dicts with sane qty/avg/price.
+    pos = {}
+    if isinstance(srcd.get("positions"), dict):
+        for key, p in list(srcd["positions"].items())[:200]:
+            if not isinstance(p, dict):
+                continue
+            qty = _clean_num(p.get("qty"), 0)
+            avg = _clean_num(p.get("avg"), 0)
+            if qty is None or avg is None or qty == 0:
+                continue
+            q = dict(p)
+            q["qty"], q["avg"] = qty, avg
+            q["sym"] = str(p.get("sym", "?"))[:24]
+            q["chain"] = str(p.get("chain", "solana"))[:32]
+            q["ca"] = str(p.get("ca", ""))[:128]
+            price = _clean_num(p.get("price"), 0)
+            q["price"] = price if price else avg
+            pos[str(key)[:160]] = q
+    clean["positions"] = pos
+    wl = {}
+    if isinstance(srcd.get("watchlist"), dict):
+        for key, w in list(srcd["watchlist"].items())[:MAX_WATCHLIST]:
+            if not isinstance(w, dict) or not w.get("ca"):
+                continue
+            price = _clean_num(w.get("price"), 0)
+            wl[str(key)[:160]] = {
+                "sym": str(w.get("sym", "?"))[:24],
+                "chain": str(w.get("chain", ""))[:32],
+                "ca": str(w["ca"])[:128],
+                "price": price or 0.0}
+    clean["watchlist"] = wl
+    for k, cap in (("history", 5000), ("orders", 200), ("calls", 500)):
+        v = srcd.get(k)
+        if isinstance(v, list):
+            clean[k] = [x for x in v if isinstance(x, dict)][:cap]
+    for k, cap in (("journal", 500), ("notes", 500)):
+        v = srcd.get(k)
+        if isinstance(v, list):
+            clean[k] = [str(x)[:500] for x in v
+                        if isinstance(x, str)][:cap]
+    if isinstance(srcd.get("whales"), list):
+        clean["whales"] = [str(x)[:128] for x in srcd["whales"]][:50]
+    alerts = []
+    if isinstance(srcd.get("price_alerts"), list):
+        for a in srcd["price_alerts"][:MAX_PRICE_ALERTS]:
+            if not isinstance(a, dict):
+                continue
+            target = _clean_num(a.get("target"), 0)
+            if not target or not a.get("ca"):
+                continue
+            alerts.append({
+                "ca": str(a["ca"])[:128],
+                "chain": str(a.get("chain", ""))[:32],
+                "sym": str(a.get("sym", "?"))[:24],
+                "target": target,
+                "dir": "below" if a.get("dir") == "below" else "above"})
+    clean["price_alerts"] = alerts
+    if isinstance(srcd.get("settings"), dict):
+        s = dict(u.get("settings") or {})
+        for k, v in srcd["settings"].items():
+            if k in DEFAULT_SETTINGS and _finite(v):
+                s[k] = float(v)
+            elif k in ("preset", "pnl_display", "pnl_mode") \
+                    and isinstance(v, str):
+                s[k] = v[:24]
+        clean["settings"] = s
+    if isinstance(srcd.get("stats"), dict):
+        st = dict(u.get("stats") or {})
+        for k in ("buys", "sells", "wins", "losses", "streak",
+                  "best_streak"):
+            v = _clean_num(srcd["stats"].get(k), -1_000_000, 1_000_000)
+            if v is not None:
+                st[k] = int(v)
+        for k in ("best", "worst"):
+            v = _clean_num(srcd["stats"].get(k),
+                           -10_000_000, 10_000_000)
+            if v is not None:
+                st[k] = v
+        clean["stats"] = st
+    if isinstance(srcd.get("tags"), dict):
+        clean["tags"] = {str(k)[:64]: str(v)[:128]
+                         for k, v in list(srcd["tags"].items())[:200]}
+    for k in ("language", "card_theme"):
+        if isinstance(srcd.get(k), str):
+            clean[k] = srcd[k][:16]
+    for k, lo, hi in (("slippage_pct", 0, 50), ("trail_pct", 0, 90),
+                      ("xp", 0, 10_000_000)):
+        v = _clean_num(srcd.get(k), lo, hi)
+        if v is not None:
+            clean[k] = v
+    for k in ("breakeven", "antirug", "wick"):
+        if isinstance(srcd.get(k), bool):
+            clean[k] = srcd[k]
+    u.update(clean)
     return True
 
 
@@ -9945,19 +10167,26 @@ def import_wallet(state, token, secret_text):
 
 def check_price_alerts(u):
     msgs, keep = [], []
-    for alert in u.get("price_alerts", []) or []:
+    for alert in (u.get("price_alerts") or [])[:MAX_PRICE_ALERTS]:
+        if not isinstance(alert, dict):
+            continue  # malformed entry: drop, don't kill the loop
+        target = _clean_num(alert.get("target"), 0)
+        if not target or not alert.get("ca"):
+            continue
         try:
             p = best_pair(alert["ca"], chain=alert.get("chain"))
+            price = float(p["priceUsd"]) if p else None
         except Exception:
-            p = None
-        if not p:
-            keep.append(alert); continue
-        price = float(p["priceUsd"])
-        hit = (price >= alert["target"] if alert["dir"] == "above"
-               else price <= alert["target"])
+            price = None
+        if not price or not _finite(price):
+            keep.append(alert)
+            continue
+        hit = (price >= target if alert.get("dir") != "below"
+               else price <= target)
         if hit:
-            msgs.append(f"🔔 Price alert ${alert['sym']}: ${price:.6g} "
-                        f"({alert['dir']} ${alert['target']:.6g})")
+            msgs.append(f"🔔 Price alert ${alert.get('sym', '?')}: "
+                        f"${price:.6g} ({alert.get('dir', 'above')} "
+                        f"${target:.6g}) — /alertprice to re-arm")
         else:
             keep.append(alert)
     u["price_alerts"] = keep
@@ -10678,25 +10907,57 @@ def handle_improvements(state, chat_id, cmd, args, raw_text):
             target = parse_money(rest[1])
         except (ValueError, IndexError):
             return "Usage: /alertprice <CA> <targetPrice>", MAIN_KB
+        if not _finite(target) or target <= 0:
+            return ("🔔 Target price must be above $0 — "
+                    "/alertprice <CA> <price>"), MAIN_KB
         price = float(p["priceUsd"])
         direction = "above" if target >= price else "below"
-        u.setdefault("price_alerts", []).append({
-            "ca": norm_ca(p["chainId"], p["baseToken"]["address"]),
-            "chain": p["chainId"], "sym": p["baseToken"]["symbol"],
+        alerts = u.setdefault("price_alerts", [])
+        ca = norm_ca(p["chainId"], p["baseToken"]["address"])
+        if any(isinstance(a, dict) and a.get("ca") == ca
+               and a.get("chain") == p["chainId"]
+               and a.get("target") == target for a in alerts):
+            return (f"🔔 That alert already exists "
+                    f"(${p['baseToken']['symbol']} {direction} "
+                    f"${target:.6g}). /alerts lists them."), MAIN_KB
+        if len(alerts) >= MAX_PRICE_ALERTS:
+            return (f"🔔 Alert limit reached ({MAX_PRICE_ALERTS}). "
+                    "/alerts remove <n> or /alerts clear first."), MAIN_KB
+        alerts.append({
+            "ca": ca, "chain": p["chainId"],
+            "sym": p["baseToken"]["symbol"],
             "target": target, "dir": direction})
-        return (f"🔔 Alert: ${p['baseToken']['symbol']} {direction} "
+        return (f"🔔 Alert {len(alerts)}/{MAX_PRICE_ALERTS}: "
+                f"${p['baseToken']['symbol']} {direction} "
                 f"${target:.6g} (now ${price:.6g})"), MAIN_KB
     if cmd == "/alerts":
-        alerts = u.get("price_alerts", []) or []
+        alerts = [a for a in (u.get("price_alerts") or [])
+                  if isinstance(a, dict)]
+        u["price_alerts"] = alerts
         if args and args[0].lower() == "clear":
             u["price_alerts"] = []
             return "🔔 Price alerts cleared.", MAIN_KB
+        if args and args[0].lower() == "remove":
+            try:
+                idx = int(args[1]) - 1
+            except (IndexError, ValueError):
+                return "Usage: /alerts remove <number from /alerts>", MAIN_KB
+            if not (0 <= idx < len(alerts)):
+                return "🔔 No alert with that number. /alerts lists them.", MAIN_KB
+            gone = alerts.pop(idx)
+            return (f"🔔 Removed alert ${gone.get('sym', '?')} "
+                    f"{gone.get('dir', '')} "
+                    f"${float(gone.get('target') or 0):.6g}. "
+                    f"{len(alerts)} left."), MAIN_KB
         if not alerts:
             return ("🔔 No price alerts. /alertprice <CA> <price> · "
                     "/watch <CA> for ±20% alerts."), MAIN_KB
-        return ("🔔 Price alerts:\n" + "\n".join(
-            f"${a['sym']} {a['dir']} ${a['target']:.6g}" for a in alerts)
-            + "\n/alerts clear removes all."), MAIN_KB
+        return (f"🔔 Price alerts ({len(alerts)}/{MAX_PRICE_ALERTS}):\n"
+                + "\n".join(
+                    f"{i}. ${a.get('sym', '?')} {a.get('dir', 'above')} "
+                    f"${float(a.get('target') or 0):.6g}"
+                    for i, a in enumerate(alerts, 1))
+                + "\n/alerts remove <n> · /alerts clear removes all."), MAIN_KB
     if cmd == "/language":
         if args and args[0].lower() in LANGUAGES:
             u["language"] = args[0].lower()
@@ -13419,6 +13680,40 @@ def selftest():
               and "LIVE sell" in miniapp_html()
               and "of your" in miniapp_html()
               and "demo cash" in miniapp_html())
+        # Round 2 (2026-12-26): restore hardening / CSV / caps.
+        _ru = fresh_user(); _ru["cash"] = 77.0
+        check("restore rejects malformed core, book untouched",
+              not restore_payload(_ru, {"bx_backup": 1, "user": {
+                  "cash": "x", "start": 100, "amount": 5}})
+              and _ru["cash"] == 77.0)
+        check("restore sanitizes nested junk",
+              restore_payload(_ru, {"bx_backup": 1, "user": {
+                  "cash": 10, "start": 10, "amount": 5,
+                  "positions": {"junk": "nope"},
+                  "price_alerts": [{"ca": "", "target": 1}]}})
+              and _ru["positions"] == {} and _ru["price_alerts"] == [])
+        _cu = fresh_user()
+        _cu["history"] = [{"t": 1, "side": "BUY", "sym": "=EVIL()",
+                           "chain": "solana", "ca": "A,B", "usd": 5,
+                           "price": 1, "pnl": 0, "fee": 0}]
+        check("csv export escapes formula + commas",
+              "'=EVIL()" in export_csv(_cu)
+              and '"A,B"' in export_csv(_cu))
+        _au = fresh_user()
+        _au["price_alerts"] = ["junk",
+                               {"ca": SOL, "chain": "solana",
+                                "sym": "SOL", "target": 99999,
+                                "dir": "above"}]
+        check("price alert check drops malformed, keeps valid",
+              check_price_alerts(_au) == []
+              and len(_au["price_alerts"]) == 1)
+        _wu = fresh_user()
+        _wu["watchlist"] = {"solana:X": {"sym": "TEST",
+                                         "chain": "solana",
+                                         "ca": SOL, "price": 0.001}}
+        check("watchlist shows live move vs baseline",
+              "% from base" in watchlist_text(_wu)
+              and "to alert" in watchlist_text(_wu))
     finally:
         globals()["TOKEN"] = _saved_token
 
